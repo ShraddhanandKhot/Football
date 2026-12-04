@@ -1,0 +1,262 @@
+:root{
+  --ink:#07130d;
+  --navy:#081521;
+  --panel:rgba(7,19,13,.88);
+  --green:#38f08a;
+  --lime:#c8ff4d;
+  --gold:#ffd45a;
+  --txt:#f4f8f5;
+  --mute:#9bb3a7;
+  --line:rgba(255,255,255,.14);
+  --red:#ff4d5e;
+}
+
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:var(--ink);color:var(--txt);
+  font-family:"Segoe UI",system-ui,Roboto,Arial,sans-serif;touch-action:none;user-select:none}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+.hidden{display:none!important}
+
+/* ================= HUD ================= */
+#hud{position:fixed;inset:0;z-index:6;pointer-events:none}
+#scoreboard{
+  position:absolute;top:10px;left:50%;transform:translateX(-50%);
+  display:grid;grid-template-columns:1fr auto 1fr;align-items:center;
+  min-width:min(560px,94vw);
+  background:linear-gradient(180deg,rgba(8,21,33,.96),rgba(4,12,18,.96));
+  border:1px solid rgba(255,255,255,.16);
+  border-radius:12px;overflow:hidden;
+  box-shadow:0 12px 34px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.12);
+  font-weight:900;text-transform:uppercase;
+}
+.sb-team{display:flex;align-items:center;gap:9px;padding:8px 14px;min-width:0}
+.sb-team.away{justify-content:flex-end}
+.badge{width:20px;height:20px;border-radius:5px;flex:0 0 auto;
+  background:var(--p,#fff);box-shadow:inset 0 0 0 2px rgba(255,255,255,.35)}
+.sb-name{font-size:clamp(11px,1.7vw,16px);letter-spacing:.6px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+.sb-score{display:flex;align-items:center;gap:8px;padding:4px 18px;
+  font-size:clamp(24px,4vw,38px);letter-spacing:1px;
+  background:linear-gradient(180deg,rgba(255,255,255,.08),rgba(255,255,255,0));
+  font-variant-numeric:tabular-nums}
+.sb-score .dash{color:var(--green);font-size:.6em;transform:translateY(-2px)}
+#timer{grid-column:1/-1;text-align:center;padding:3px 0 5px;
+  font-size:clamp(11px,1.5vw,14px);letter-spacing:3px;color:var(--green);
+  background:rgba(0,0,0,.35);border-top:1px solid rgba(255,255,255,.08);
+  font-variant-numeric:tabular-nums}
+#timer.low{color:var(--red);animation:pulse .9s infinite}
+
+#topRight{position:absolute;top:12px;right:14px;pointer-events:auto}
+.icon-btn{
+  width:42px;height:42px;border-radius:10px;border:1px solid rgba(255,255,255,.18);
+  background:rgba(8,21,33,.85);color:#fff;font-size:13px;font-weight:900;
+  cursor:pointer;backdrop-filter:blur(6px);box-shadow:0 6px 18px rgba(0,0,0,.35)
+}
+.icon-btn:hover{background:rgba(20,42,30,.95);color:var(--green)}
+
+#possession{position:absolute;top:96px;left:50%;transform:translateX(-50%);
+  width:min(300px,70vw);height:5px;border-radius:4px;overflow:hidden;
+  background:rgba(255,255,255,.14);display:flex;box-shadow:0 2px 10px rgba(0,0,0,.4)}
+#possHome{height:100%;width:50%;background:var(--home,#38f08a);transition:width .6s}
+#possAway{height:100%;width:50%;background:var(--away,#ff4d5e);transition:width .6s}
+
+#message{position:absolute;top:26%;left:0;right:0;text-align:center;pointer-events:none}
+#msgMain{font-size:clamp(38px,9vw,86px);font-weight:900;letter-spacing:3px;
+  text-transform:uppercase;line-height:1;
+  text-shadow:0 4px 0 rgba(0,0,0,.85),0 0 34px rgba(0,0,0,.65);
+  opacity:0;transform:scale(.7)}
+#msgMain.show{animation:msgPop 2.1s ease-out forwards}
+#msgMain.goal{color:var(--lime);text-shadow:0 4px 0 #0c2a16,0 0 50px rgba(200,255,77,.55)}
+#msgMain.fail{color:#ff5c6c;text-shadow:0 4px 0 #2a0c12,0 0 44px rgba(255,92,108,.45)}
+#msgSub{font-size:clamp(11px,1.9vw,17px);letter-spacing:4px;color:#d8efe1;
+  text-transform:uppercase;margin-top:6px;opacity:0;text-shadow:0 2px 6px #000}
+#msgSub.show{animation:subPop 2.1s ease-out forwards}
+
+#power{position:absolute;left:50%;bottom:76px;transform:translateX(-50%);
+  width:min(240px,54vw);height:10px;border-radius:6px;overflow:hidden;
+  background:rgba(0,0,0,.55);border:1px solid rgba(255,255,255,.25);
+  opacity:0;transition:opacity .12s;box-shadow:0 4px 14px rgba(0,0,0,.45)}
+#power.show{opacity:1}
+#powerFill{height:100%;width:0%;border-radius:5px;
+  background:linear-gradient(90deg,#38f08a,#ffd45a 60%,#ff4d5e);transition:width .05s linear}
+
+#hint{position:absolute;left:14px;bottom:14px;font-size:clamp(9px,1.4vw,12px);
+  letter-spacing:1.5px;color:rgba(230,245,236,.75);text-transform:uppercase;
+  text-shadow:0 2px 6px #000;font-weight:800}
+
+#aimHint{position:absolute;left:50%;bottom:46px;transform:translateX(-50%);
+  font-size:10px;letter-spacing:3px;color:var(--gold);font-weight:900;
+  opacity:0;transition:opacity .12s;text-transform:uppercase;text-shadow:0 2px 6px #000}
+#aimHint.show{opacity:1}
+
+#mobileBtns{position:absolute;right:14px;bottom:16px;display:none;gap:10px;pointer-events:auto}
+#penaltyBtns{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:none;gap:10px;pointer-events:auto;z-index:7}
+#penaltyBtns .touch-btn{min-width:62px}
+.touch-btn{
+  min-width:74px;height:52px;border-radius:14px;border:1px solid rgba(255,255,255,.22);
+  background:linear-gradient(180deg,rgba(24,52,38,.95),rgba(8,24,16,.95));
+  color:#fff;font-weight:900;font-size:13px;letter-spacing:1px;text-transform:uppercase;
+  box-shadow:0 6px 18px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.15);cursor:pointer
+}
+.touch-btn:active{transform:translateY(1px);background:var(--green);color:#06130b}
+.touch-btn.ghost{background:rgba(8,21,33,.9)}
+body.touch #mobileBtns{display:flex}
+body.touch #hint{display:none}
+
+/* ================= overlays ================= */
+.overlay{position:fixed;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;
+  padding:18px;background:radial-gradient(circle at 50% 20%,rgba(20,50,34,.45),rgba(3,8,6,.92))}
+.overlay.hidden{display:none!important}
+.card{width:min(430px,100%);padding:24px;text-align:center;
+  background:linear-gradient(180deg,rgba(10,24,18,.97),rgba(5,13,10,.97));
+  border:1px solid var(--line);border-radius:18px;
+  box-shadow:0 24px 70px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.08);
+  max-height:calc(100vh - 36px);overflow:auto}
+.cardTitle{font-size:clamp(26px,5vw,38px);font-weight:900;letter-spacing:3px;
+  text-transform:uppercase;color:#fff;margin-bottom:6px}
+.cardLine{color:var(--mute);font-size:13px;line-height:1.5;margin:8px 0 18px}
+
+.primary{
+  width:100%;padding:15px 18px;margin-top:10px;border:0;border-radius:12px;cursor:pointer;
+  background:linear-gradient(180deg,#55ff9e,#17c96a);color:#04140a;
+  font-weight:900;font-size:17px;letter-spacing:2px;text-transform:uppercase;
+  box-shadow:0 6px 0 #0b7f43,0 14px 30px rgba(23,201,106,.28);
+  transition:transform .08s,box-shadow .08s
+}
+.primary:active{transform:translateY(3px);box-shadow:0 3px 0 #0b7f43}
+.ghost{
+  width:100%;padding:12px 18px;margin-top:8px;border:1px solid var(--line);border-radius:12px;
+  background:rgba(255,255,255,.04);color:var(--txt);font-weight:800;font-size:13px;
+  letter-spacing:1.5px;text-transform:uppercase;cursor:pointer
+}
+.ghost:hover{background:rgba(255,255,255,.09)}
+
+/* ================= menu ================= */
+#menu{padding:0;align-items:stretch;background:#04100a}
+.menu-bg{position:absolute;inset:0;
+  background:
+    radial-gradient(circle at 50% 8%,rgba(70,255,150,.14),transparent 42%),
+    repeating-linear-gradient(90deg,rgba(255,255,255,.022) 0 2px,transparent 2px 90px),
+    linear-gradient(180deg,#071b12 0%,#04100a 55%,#020806 100%)}
+.menu-bg:after{content:"";position:absolute;inset:0;
+  background:radial-gradient(circle at 50% 50%,transparent 30%,rgba(0,0,0,.55) 100%)}
+.menu-card{position:relative;z-index:1;width:min(760px,100%);margin:auto;padding:26px 22px 30px;
+  max-height:100vh;overflow:auto;text-align:center;scrollbar-width:thin}
+.logo{font-size:clamp(38px,8vw,72px);font-weight:900;letter-spacing:4px;line-height:.92;
+  font-style:italic;color:#fff;text-shadow:0 6px 0 rgba(0,0,0,.4),0 0 40px rgba(56,240,138,.28)}
+.logo span{display:block;color:var(--green);letter-spacing:10px;font-size:.62em;
+  -webkit-text-stroke:0;text-shadow:0 0 26px rgba(56,240,138,.45)}
+.tag{margin-top:6px;color:var(--mute);font-size:11px;letter-spacing:5px;text-transform:uppercase;font-weight:800}
+.menu-row{display:flex;flex-wrap:wrap;gap:14px;margin-top:18px}
+.menu-group{flex:1 1 0;min-width:0}
+.menu-group:first-child{flex:1 1 100%}
+.menu-group .section-label{margin:0 0 8px;text-align:left}
+.section-label{margin:22px 0 10px;color:#bfe8cf;font-size:10px;letter-spacing:3px;
+  text-transform:uppercase;font-weight:900;text-align:left}
+.team-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
+.team-card{position:relative;border:1px solid rgba(255,255,255,.12);border-radius:12px;
+  background:rgba(255,255,255,.035);padding:0;overflow:hidden;cursor:pointer;
+  transition:transform .12s,border-color .12s,box-shadow .12s;text-align:left}
+.team-card:hover{transform:translateY(-2px);border-color:rgba(255,255,255,.3)}
+.team-card.on{border-color:var(--green);box-shadow:0 0 0 1px var(--green),0 10px 26px rgba(56,240,138,.18)}
+.team-strip{height:44px;position:relative;overflow:hidden;
+  background:linear-gradient(135deg,var(--p) 0 58%,var(--s) 58% 100%)}
+.team-strip:after{content:"";position:absolute;inset:0;
+  background:linear-gradient(180deg,transparent 55%,rgba(0,0,0,.38))}
+.team-num{position:absolute;right:7px;bottom:2px;font-size:22px;font-weight:900;
+  color:rgba(255,255,255,.55);font-style:italic;text-shadow:0 2px 4px rgba(0,0,0,.4)}
+.team-meta{padding:7px 9px 8px}
+.team-name{font-size:11px;font-weight:900;letter-spacing:.6px;white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis;text-transform:uppercase}
+.team-city{font-size:9px;color:var(--mute);letter-spacing:1px;text-transform:uppercase;margin-top:1px}
+.team-card.on .team-meta:after{content:"✓";position:absolute;right:8px;top:50px;
+  width:18px;height:18px;border-radius:50%;background:var(--green);color:#04140a;
+  font-size:11px;font-weight:900;line-height:18px;text-align:center}
+
+.seg{display:flex;gap:7px}
+.seg button{flex:1;padding:11px 4px;border-radius:10px;border:1px solid var(--line);
+  background:rgba(255,255,255,.04);color:var(--mute);font-weight:900;font-size:12px;
+  letter-spacing:1.5px;text-transform:uppercase;cursor:pointer}
+.seg button.on{background:rgba(56,240,138,.15);border-color:var(--green);color:var(--green);
+  box-shadow:inset 0 0 20px rgba(56,240,138,.08)}
+.menu-hint{margin-top:14px;color:var(--mute);font-size:11px;line-height:1.7;letter-spacing:.4px}
+.menu-hint b{color:#cfe9da}
+
+/* ================= result ================= */
+.result-card{width:min(470px,100%)}
+.result-score{display:flex;align-items:center;justify-content:center;gap:16px;
+  font-size:clamp(54px,11vw,84px);font-weight:900;line-height:1;
+  font-variant-numeric:tabular-nums;margin:8px 0 2px}
+.result-score .dash{font-size:.55em;color:var(--green)}
+.result-teams{display:flex;justify-content:space-between;gap:20px;
+  font-size:11px;letter-spacing:2px;color:var(--mute);text-transform:uppercase;
+  font-weight:900;margin-bottom:16px}
+.stat-row{display:flex;justify-content:space-between;padding:8px 2px;
+  border-top:1px solid rgba(255,255,255,.08);font-size:12px;color:var(--mute);
+  letter-spacing:1px;text-transform:uppercase;font-weight:800}
+.stat-row b{color:#fff}
+
+/* ================= countdown ================= */
+#countdown{position:fixed;inset:0;z-index:15;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;pointer-events:none}
+#countNum{font-size:clamp(70px,16vw,150px);font-weight:900;color:#fff;
+  text-shadow:0 6px 0 rgba(0,0,0,.5),0 0 60px rgba(56,240,138,.4);
+  animation:countPop .9s ease-out}
+#countSub{margin-top:4px;font-size:13px;letter-spacing:6px;color:var(--green);
+  text-transform:uppercase;font-weight:900;text-shadow:0 2px 8px #000}
+
+/* ================= rotate gate ================= */
+#rotate{position:fixed;inset:0;z-index:40;display:none;align-items:center;justify-content:center;
+  background:#04100a;padding:20px}
+body.portrait-touch #rotate{display:flex}
+.rot-card{text-align:center}
+.rot-phone{width:54px;height:92px;margin:0 auto 22px;border:3px solid var(--green);
+  border-radius:12px;position:relative;animation:rotPhone 2.4s ease-in-out infinite;
+  box-shadow:0 0 30px rgba(56,240,138,.25)}
+.rot-phone:after{content:"";position:absolute;left:50%;bottom:6px;transform:translateX(-50%);
+  width:14px;height:3px;border-radius:2px;background:var(--green)}
+.rot-title{font-size:26px;font-weight:900;letter-spacing:2px;text-transform:uppercase}
+.rot-sub{color:var(--mute);font-size:13px;margin:8px 0 20px}
+#rotGo{padding:13px 22px;border:0;border-radius:12px;background:var(--green);color:#04140a;
+  font-weight:900;letter-spacing:1.5px;text-transform:uppercase;font-size:13px;cursor:pointer}
+
+@keyframes msgPop{0%{opacity:0;transform:scale(.55)}12%{opacity:1;transform:scale(1.12)}
+  22%{transform:scale(1)}72%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(1.06)}}
+@keyframes subPop{0%{opacity:0}15%{opacity:1}72%{opacity:1}100%{opacity:0}}
+@keyframes countPop{0%{opacity:0;transform:scale(.5)}30%{opacity:1;transform:scale(1.1)}
+  100%{opacity:1;transform:scale(1)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.45}}
+@keyframes rotPhone{0%,100%{transform:rotate(0)}50%{transform:rotate(90deg)}}
+
+@media (max-width:700px){
+  .team-grid{grid-template-columns:repeat(2,1fr)}
+  .menu-row{flex-wrap:wrap;gap:10px}
+  .menu-group{flex:1 1 calc(50% - 5px)}
+  .menu-group:first-child{flex:1 1 100%}
+  .seg{gap:6px}
+  .seg button{padding:10px 3px;font-size:10px;letter-spacing:1px}
+  .menu-card{padding:20px 14px 26px}
+  .sb-team{padding:7px 8px;gap:6px}
+  .badge{width:16px;height:16px}
+  .sb-score{padding:4px 10px;gap:5px}
+  #possession{top:86px}
+  #hint{display:none}
+}
+@media (max-height:520px){
+  .menu-card{padding:8px 14px 12px}
+  .menu-row{margin-top:8px;gap:6px}
+  .menu-group .section-label{margin:0 0 4px}
+  .logo{font-size:26px}
+  .tag{font-size:8px;margin-top:2px;letter-spacing:3px}
+  .section-label{margin:6px 0 4px;font-size:9px}
+  .team-grid{gap:5px}
+  .team-strip{height:26px}
+  .team-meta{padding:3px 6px 4px}
+  .team-name{font-size:9px}
+  .team-city{font-size:7px}
+  .team-card.on .team-meta:after{top:31px;width:15px;height:15px;font-size:9px;line-height:15px}
+  .team-num{font-size:14px}
+  .seg button{padding:6px 3px;font-size:10px}
+  .primary{padding:8px;font-size:14px;margin-top:6px}
+  .menu-hint{display:none}
+}

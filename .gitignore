@@ -1,0 +1,12 @@
+# OS junk
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Editor / tooling
+.vscode/
+.idea/
+*.log
+
+# Third-party reference art (not part of the shipped game)
+Referencedesign.png

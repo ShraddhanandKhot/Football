@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#07130d">
+<title>Striker Arena — 3D Football</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="css/style.css?v=31">
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud" class="hidden">
+  <div id="scoreboard">
+    <div class="sb-team home">
+      <span class="badge" id="homeBadge"></span>
+      <span class="sb-name" id="homeName">NORTHSIDE</span>
+    </div>
+    <div class="sb-score">
+      <span id="homeScore">0</span><span class="dash">:</span><span id="awayScore">0</span>
+    </div>
+    <div class="sb-team away">
+      <span class="sb-name" id="awayName">RIVERSIDE</span>
+      <span class="badge" id="awayBadge"></span>
+    </div>
+    <div id="timer">3:00</div>
+  </div>
+
+  <div id="topRight">
+    <button id="btnPause" class="icon-btn" aria-label="Pause">❚❚</button>
+  </div>
+
+  <div id="possession"><div id="possHome"></div><div id="possAway"></div></div>
+
+  <div id="message">
+    <div id="msgMain"></div>
+    <div id="msgSub"></div>
+  </div>
+
+  <div id="power"><div id="powerFill"></div></div>
+
+  <div id="hint">TAP TO MOVE &nbsp;·&nbsp; DRAG TO SHOOT &nbsp;·&nbsp; RIGHT-CLICK PASS</div>
+
+  <div id="mobileBtns">
+    <button id="btnPass" class="touch-btn">PASS</button>
+    <button id="btnSwitch" class="touch-btn ghost">SWITCH</button>
+  </div>
+
+  <div id="penaltyBtns">
+    <button id="btnGkLeft" class="touch-btn" type="button">◀</button>
+    <button id="btnGkDive" class="touch-btn" type="button">DIVE</button>
+    <button id="btnGkRight" class="touch-btn" type="button">▶</button>
+  </div>
+
+  <div id="aimHint">DRAG TO AIM</div>
+</div>
+
+<div id="countdown" class="hidden">
+  <div id="countNum">3</div>
+  <div id="countSub">GET READY</div>
+</div>
+
+<div id="menu" class="overlay">
+  <div class="menu-bg"></div>
+  <div class="menu-card">
+    <div class="logo">STRIKER<span>ARENA</span></div>
+    <div class="tag">FAST 3D FOOTBALL</div>
+
+    <div class="section-label">CHOOSE YOUR CLUB</div>
+    <div id="teamGrid" class="team-grid"></div>
+
+    <div class="menu-row">
+      <div class="menu-group">
+        <div class="section-label">MODE</div>
+        <div id="modeRow" class="seg">
+          <button type="button" data-mode="attack" class="on">ATTACK</button>
+          <button type="button" data-mode="quick">MATCH</button>
+          <button type="button" data-mode="penalty">PENALTIES</button>
+        </div>
+      </div>
+      <div class="menu-group">
+        <div class="section-label">DIFFICULTY</div>
+        <div id="diffRow" class="seg">
+          <button type="button" data-diff="easy">EASY</button>
+          <button type="button" data-diff="normal" class="on">NORMAL</button>
+          <button type="button" data-diff="hard">HARD</button>
+        </div>
+      </div>
+      <div class="menu-group">
+        <div class="section-label">CONDITIONS</div>
+        <div id="condRow" class="seg">
+          <button type="button" data-cond="day" class="on">DAY</button>
+          <button type="button" data-cond="night">NIGHT</button>
+          <button type="button" data-cond="rain">RAIN</button>
+        </div>
+      </div>
+    </div>
+
+    <button id="btnStart" class="primary" type="button">KICK OFF</button>
+
+    <div class="menu-hint" id="menuHint">
+      Auto-run, or steer with arrow keys / WASD · Point at a teammate to pass.<br>
+      Drag and release to shoot · Right-click to pass · Double right-click to lob.<br>
+      <b>3-minute match · 11 v 11 · original clubs</b>
+    </div>
+  </div>
+</div>
+
+<div id="pause" class="overlay hidden">
+  <div class="card">
+    <div class="cardTitle">PAUSED</div>
+    <div class="cardLine" id="pauseLine">Take a breath. The match is waiting.</div>
+    <button id="btnResume" class="primary" type="button">RESUME</button>
+    <button id="btnRestart" class="ghost" type="button">RESTART MATCH</button>
+    <button id="btnQuit" class="ghost" type="button">MAIN MENU</button>
+  </div>
+</div>
+
+<div id="result" class="overlay hidden">
+  <div class="card result-card">
+    <div class="cardTitle" id="resultTitle">FULL TIME</div>
+    <div class="result-score"><span id="resHome">0</span><span class="dash">:</span><span id="resAway">0</span></div>
+    <div class="result-teams"><span id="resHomeName">HOME</span><span id="resAwayName">AWAY</span></div>
+    <div class="stat-row"><span id="statLabelA">Possession</span><b id="statPoss">50% · 50%</b></div>
+    <div class="stat-row"><span id="statLabelB">Shots</span><b id="statShots">0 · 0</b></div>
+    <div class="cardLine" id="resultLine"></div>
+    <button id="btnAgain" class="primary" type="button">REMATCH</button>
+    <button id="btnResultMenu" class="ghost" type="button">MAIN MENU</button>
+  </div>
+</div>
+
+<div id="rotate">
+  <div class="rot-card">
+    <div class="rot-phone" aria-hidden="true"></div>
+    <div class="rot-title">Rotate Your Phone</div>
+    <div class="rot-sub">Striker Arena is played in landscape</div>
+    <button id="rotGo" type="button">PLAY IN LANDSCAPE</button>
+  </div>
+</div>
+
+<div id="bootError" class="overlay hidden">
+  <div class="card">
+    <div class="cardTitle">START THE SERVER</div>
+    <div class="cardLine">
+      The game engine did not load, so the buttons will not work.<br><br>
+      Do not open <b>index.html</b> directly. In this folder, double-click
+      <b>serve.bat</b>, or run <b>python -m http.server 8123</b>, then open
+      <b>http://localhost:8123</b>.
+    </div>
+    <button id="btnBootRetry" class="primary" type="button">RETRY</button>
+  </div>
+</div>
+
+<script>
+  (function () {
+    var show = function () {
+      var el = document.getElementById('bootError');
+      if (el) el.classList.remove('hidden');
+    };
+    if (location.protocol === 'file:') {
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', show);
+      } else {
+        show();
+      }
+    } else {
+      setTimeout(function () {
+        if (!window.__football) show();
+      }, 5000);
+    }
+    document.addEventListener('click', function (e) {
+      if (e.target && e.target.id === 'btnBootRetry') location.reload();
+    });
+  })();
+</script>
+
+<script type="module" src="./js/main.js?v=31"></script>
+</body>
+</html>

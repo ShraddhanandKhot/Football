@@ -1,0 +1,528 @@
+import { PITCH, MATCH, clamp, rand } from './config.js?v=31';
+
+// ---------------------------------------------------------------------------
+// Team AI: shape, pressing, passing, shooting, keeper.
+// The user's active player is always skipped.
+// ---------------------------------------------------------------------------
+
+function dist(ax, az, bx, bz) {
+  return Math.hypot(ax - bx, az - bz);
+}
+
+function nearestOpponent(p, opp) {
+  let best = null;
+  let bd = Infinity;
+  for (const o of opp.players) {
+    if (o.isGK) continue;
+    const d = dist(p.pos.x, p.pos.z, o.pos.x, o.pos.z);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return { player: best, dist: bd };
+}
+
+function pointLine(px, pz, ax, az, bx, bz) {
+  const vx = bx - ax, vz = bz - az;
+  const wx = px - ax, wz = pz - az;
+  const len2 = vx * vx + vz * vz || 1;
+  const t = clamp((wx * vx + wz * vz) / len2, 0, 1);
+  const cx = ax + vx * t, cz = az + vz * t;
+  return { d: Math.hypot(px - cx, pz - cz), t };
+}
+
+export class AI {
+  constructor(diff) {
+    this.diff = diff;
+  }
+
+  setDifficulty(diff) {
+    this.diff = diff;
+  }
+
+  update(dt, ctx) {
+    const { ball, teams, active } = ctx;
+    const owner = ball.owner;
+
+    for (const team of teams) {
+      const opp = teams[1 - team.index];
+      const hasBall = owner && owner.teamIndex === team.index;
+      const oppHasBall = owner && owner.teamIndex !== team.index;
+
+      if (ctx.attack && team.index === 1) {
+        // ATTACK mode: the opposition holds a compact block in front of its
+        // goal and only sends the nearest one or two players to press. It
+        // never builds up or counter-attacks.
+        const outfield = team.players.filter((p) => !p.isGK && p !== active);
+        const sorted = outfield.slice().sort((a, b) =>
+          dist(a.pos.x, a.pos.z, ball.pos.x, ball.pos.z) -
+          dist(b.pos.x, b.pos.z, ball.pos.x, ball.pos.z));
+        const pressers = new Set();
+        if (owner && owner.teamIndex === 0) {
+          for (let i = 0; i < Math.min(2, sorted.length); i++) {
+            if (dist(sorted[i].pos.x, sorted[i].pos.z, ball.pos.x, ball.pos.z) < 13) {
+              pressers.add(sorted[i]);
+            }
+          }
+        }
+        for (const p of outfield) {
+          if (pressers.has(p)) {
+            const ox = owner ? owner.pos.x : ball.pos.x;
+            const oz = owner ? owner.pos.z : ball.pos.z;
+            const dx = ox - p.pos.x;
+            const dz = oz - p.pos.z;
+            const len = Math.hypot(dx, dz) || 1;
+            p.setTarget(ox - (dx / len) * 0.9, oz - (dz / len) * 0.9);
+          } else {
+            const shiftX = clamp(ball.pos.x * 0.12, -8, 8);
+            const shiftZ = clamp(ball.pos.z * 0.16, -5.5, 5.5);
+            let tx = p.baseX + shiftX;
+            // Always stay goal-side of the ball.
+            tx = clamp(Math.max(tx, ball.pos.x + 4), ball.pos.x + 3, PITCH.HL - 4);
+            const tz = clamp(p.baseZ + shiftZ, -PITCH.HW + 3, PITCH.HW - 3);
+            p.setTarget(tx, tz);
+          }
+        }
+        const gk = team.players[0];
+        if (gk && gk !== active) this.updateGK(gk, team, opp, dt, ctx);
+        continue;
+      }
+
+      for (const p of team.players) {
+        if (p === active) continue;
+        if (p.isGK) {
+          this.updateGK(p, team, opp, dt, ctx);
+          continue;
+        }
+        if (hasBall) continue; // the whole attacking unit is shaped below
+        if (oppHasBall) this.updateDefender(p, team, opp, dt, ctx);
+        else this.updateLoose(p, team, opp, dt, ctx);
+      }
+
+      if (hasBall) {
+        if (owner && owner.teamIndex === team.index && owner !== ctx.active && !owner.isGK) {
+          this.updateCarrier(owner, team, opp, dt, ctx);
+        }
+        this.updateAttackingTeam(team, opp, ctx);
+      }
+    }
+
+    this.updateTackles(dt, ctx);
+  }
+
+  // -------------------------------------------------------------------------
+  formationTarget(p, team, ctx, forward = 0, back = 0) {
+    const ball = ctx.ball;
+    const shift = clamp(ball.pos.x * 0.18, -9, 9);
+    let tx = p.baseX + shift + team.attackDir * forward - team.attackDir * back;
+    let tz = p.baseZ + clamp(ball.pos.z * 0.14, -4.5, 4.5);
+    return {
+      x: clamp(tx, -PITCH.HL + 2, PITCH.HL - 2),
+      z: clamp(tz, -PITCH.HW + 2, PITCH.HW - 2),
+    };
+  }
+
+  updateCarrier(p, team, opp, dt, ctx) {
+    const ball = ctx.ball;
+    const goalX = team.goalX;
+    const pressure = nearestOpponent(p, opp);
+    const dGoal = dist(p.pos.x, p.pos.z, goalX, 0);
+
+    if (p.kickCd <= 0) {
+      // Shoot when the angle is good.
+      const angleOk = Math.abs(p.pos.z) < 18 && dGoal < 27;
+      if (angleOk && (pressure.dist > 1.7 || dGoal < 15)) {
+        const aimZ = rand(-PITCH.goalW * 0.34, PITCH.goalW * 0.34);
+        this.shoot(p, team, aimZ, ctx);
+        return;
+      }
+      // Pass under pressure or probe forward occasionally.
+      if (pressure.dist < 3.6 || Math.random() < dt * 0.8) {
+        const best = this.bestPass(p, team, opp, ctx);
+        if (best && (pressure.dist < 3.6 || best.score > 7)) {
+          this.pass(p, best.player, team, ctx);
+          return;
+        }
+      }
+    }
+
+    // Dribble toward goal, curving away from the nearest defender.
+    let tx = goalX - team.attackDir * 3;
+    let tz = clamp(p.pos.z * 0.5, -17, 17);
+    if (pressure.dist < 5.2 && pressure.player) {
+      const away = p.pos.z - pressure.player.pos.z;
+      tz += Math.sign(away || (Math.random() - 0.5)) * 7;
+    }
+    p.setTarget(tx, tz);
+  }
+
+  updateAttackingTeam(team, opp, ctx) {
+    const ball = ctx.ball;
+    const owner = ball.owner;
+    const carrier = owner && owner.teamIndex === team.index && !owner.isGK ? owner : null;
+    const anchorX = carrier ? carrier.pos.x : ball.pos.x;
+    const anchorZ = carrier ? carrier.pos.z : ball.pos.z;
+
+    // Commit more players as the ball advances into the attacking half.
+    const progress = clamp((anchorX * team.attackDir + PITCH.HL) / PITCH.L, 0, 1);
+    const commit = clamp((progress - 0.32) / 0.55, 0, 1);
+
+    const outfield = team.players.filter((p) => !p.isGK && p !== ctx.active && p !== carrier);
+    if (!outfield.length) return;
+
+    // Support runners at different angles so the carrier always has options.
+    const supportCount = commit > 0.72 ? 3 : commit > 0.38 ? 2 : 1;
+    const slots = [
+      { x: anchorX + team.attackDir * 7, z: anchorZ - 11 },
+      { x: anchorX + team.attackDir * 7, z: anchorZ + 11 },
+      { x: anchorX - team.attackDir * 3, z: anchorZ + 14 },
+      { x: anchorX + team.attackDir * 14, z: anchorZ - 16 },
+    ];
+    const nearest = outfield.slice().sort((a, b) =>
+      dist(a.pos.x, a.pos.z, anchorX, anchorZ) - dist(b.pos.x, b.pos.z, anchorX, anchorZ));
+    const assigned = new Map();
+    for (let i = 0; i < supportCount && i < nearest.length; i++) {
+      assigned.set(nearest[i], slots[i]);
+    }
+
+    for (const p of outfield) {
+      const target = assigned.has(p)
+        ? assigned.get(p)
+        : this.attackTarget(p, team, anchorX, anchorZ, commit, ctx);
+      p.setTarget(target.x, target.z);
+    }
+
+    // Keep the attacking shape spread out; no bunching around the ball.
+    const list = outfield.map((p) => ({ p, x: p.target.x, z: p.target.z }));
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const a = list[i];
+        const b = list[j];
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const d = Math.hypot(dx, dz);
+        const min = 5.4;
+        if (d > 0.001 && d < min) {
+          const push = (min - d) * 0.5;
+          const nx = dx / d;
+          const nz = dz / d;
+          a.x -= nx * push;
+          a.z -= nz * push;
+          b.x += nx * push;
+          b.z += nz * push;
+        }
+      }
+    }
+    for (const item of list) {
+      item.p.setTarget(
+        clamp(item.x, -PITCH.HL + 2, PITCH.HL - 2),
+        clamp(item.z, -PITCH.HW + 2, PITCH.HW - 2)
+      );
+    }
+  }
+
+  attackTarget(p, team, anchorX, anchorZ, commit, ctx) {
+    const base = this.formationTarget(p, team, ctx, 0, 0);
+    let push = 0;
+    if (p.group === 'ATT') {
+      push = 7 + 11 * commit;
+    } else if (p.group === 'MID') {
+      const holding = p.role === 'DM' || p.role === 'DH';
+      push = (holding ? 1 : 3) + (holding ? 4 : 13) * commit;
+    } else {
+      const wide = p.role === 'RB' || p.role === 'LB' || p.role === 'WB';
+      push = wide ? -2 + 32 * commit : -3 + 6 * commit;
+    }
+
+    let tx = base.x + team.attackDir * push;
+    let tz = base.z;
+
+    if (['RB', 'LB', 'WB', 'RW', 'LW'].includes(p.role)) {
+      tz += Math.sign(tz || 1) * 4 * commit;
+    }
+    if (p.group === 'ATT') {
+      tx += team.attackDir * 4 * commit;
+      tz += Math.sin(ctx.time * 1.1 + p.index * 1.7) * 3.5 * commit;
+    } else if (p.group === 'MID') {
+      tz += Math.sin(ctx.time * 0.9 + p.index) * 2.2 * commit;
+    }
+
+    if (dist(tx, tz, anchorX, anchorZ) < 6.5) {
+      tz += Math.sign(tz - anchorZ || 1) * 8;
+    }
+
+    return {
+      x: clamp(tx, -PITCH.HL + 2, PITCH.HL - 2),
+      z: clamp(tz, -PITCH.HW + 2, PITCH.HW - 2),
+    };
+  }
+
+  updateDefender(p, team, opp, dt, ctx) {
+    const ball = ctx.ball;
+    const owner = ball.owner;
+
+    // Rank defenders by distance to the ball.
+    const defs = team.players
+      .filter((x) => !x.isGK && x !== ctx.active)
+      .sort((a, b) => dist(a.pos.x, a.pos.z, ball.pos.x, ball.pos.z) -
+                      dist(b.pos.x, b.pos.z, ball.pos.x, ball.pos.z));
+    const rank = defs.indexOf(p);
+
+    if (rank === 0) {
+      if (owner && owner.teamIndex !== team.index) {
+        const gx = team.ownGoalX;
+        const dx = gx - owner.pos.x;
+        const dz = 0 - owner.pos.z;
+        const len = Math.hypot(dx, dz) || 1;
+        p.setTarget(owner.pos.x + (dx / len) * 1.35, owner.pos.z + (dz / len) * 1.35);
+      } else {
+        p.setTarget(ball.pos.x, ball.pos.z);
+      }
+      return;
+    }
+
+    if (rank === 1) {
+      const gx = team.ownGoalX;
+      const dx = gx - ball.pos.x;
+      const dz = 0 - ball.pos.z;
+      const len = Math.hypot(dx, dz) || 1;
+      p.setTarget(ball.pos.x + (dx / len) * 5, ball.pos.z + (dz / len) * 5);
+      return;
+    }
+
+    // Hold shape and mark the nearest opponent to the zone.
+    const base = this.formationTarget(p, team, ctx, 0, 4);
+    let mark = null;
+    let md = 13;
+    for (const o of opp.players) {
+      if (o.isGK) continue;
+      const d = dist(o.pos.x, o.pos.z, base.x, base.z);
+      if (d < md) { md = d; mark = o; }
+    }
+    if (mark && rank < 6) {
+      p.setTarget(mark.pos.x - team.attackDir * 1.1, mark.pos.z);
+    } else {
+      p.setTarget(base.x, base.z);
+    }
+  }
+
+  updateLoose(p, team, opp, dt, ctx) {
+    const ball = ctx.ball;
+    const mates = team.players
+      .filter((x) => !x.isGK && x !== ctx.active)
+      .sort((a, b) => dist(a.pos.x, a.pos.z, ball.pos.x, ball.pos.z) -
+                      dist(b.pos.x, b.pos.z, ball.pos.x, ball.pos.z));
+    const rank = mates.indexOf(p);
+    if (rank < 2) {
+      p.setTarget(ball.pos.x, ball.pos.z);
+    } else {
+      const base = this.formationTarget(p, team, ctx, 0, 2);
+      p.setTarget(base.x, base.z);
+    }
+  }
+
+  updateGK(p, team, opp, dt, ctx) {
+    const ball = ctx.ball;
+    const gx = team.ownGoalX;
+    const dirToField = team.attackDir;
+    const ballDist = Math.hypot(ball.pos.x - gx, ball.pos.z);
+
+    if (ball.owner === p) {
+      if (p.kickCd <= 0) {
+        if (ctx.attack && team.index === 0) {
+          const outlet = this.attackOutlet(p, team, opp, ctx);
+          if (outlet) { this.attackPass(p, outlet, team, ctx); return; }
+        }
+        const best = this.bestPass(p, team, opp, ctx);
+        if (best) this.pass(p, best.player, team, ctx);
+        else {
+          const kickZ = rand(-0.25, 0.25);
+          p.faceKick(team.attackDir, kickZ);
+          ball.kick(team.attackDir, kickZ, 24, 6.0, 0, p);
+          p.kick(0.8);
+          p.kickCd = 1.2;
+          ctx.cb.onPass && ctx.cb.onPass(p, null);
+        }
+      }
+      p.setTarget(gx + dirToField * 1.4, 0);
+      return;
+    }
+
+    let tx = gx + dirToField * 1.7;
+    let tz = clamp(ball.pos.z * 0.62, -3.3, 3.3);
+
+    // Rush out for a loose ball or a carrier inside the box.
+    if (!ball.owner && ballDist < 11) {
+      tx = gx + dirToField * 3.6;
+    } else if (ball.owner && ball.owner.teamIndex !== team.index && ballDist < 19) {
+      tx = gx + dirToField * clamp(17 - ballDist, 2, 9);
+    }
+
+    // Shot prediction -> dive.
+    if (!ball.owner && ball.vel.x * dirToField < -4) {
+      const t = (gx - ball.pos.x) / ball.vel.x;
+      if (t > 0 && t < 1.35) {
+        const zPred = ball.pos.z + ball.vel.z * t;
+        if (Math.abs(zPred) < PITCH.goalW / 2 + 1.3) {
+          tz = clamp(zPred, -4.2, 4.2);
+          if (p.diveT <= 0 && Math.abs(zPred - p.pos.z) > 0.85) {
+            p.dive(Math.sign(zPred - p.pos.z) || 1);
+          }
+        }
+      }
+    }
+
+    p.setTarget(tx, tz);
+  }
+
+  // ATTACK mode: choose a safe outlet ahead of the keeper (midfield).
+  attackOutlet(p, team, opp, ctx) {
+    let best = null;
+    let bestScore = -Infinity;
+    for (const mate of team.players) {
+      if (mate === p || mate.isGK) continue;
+      const dx = mate.pos.x - p.pos.x;
+      const dz = mate.pos.z - p.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (dx * team.attackDir < 10 || d < 10 || d > 38) continue;
+      let laneClear = true;
+      for (const o of opp.players) {
+        if (o.isGK) continue;
+        const r = pointLine(o.pos.x, o.pos.z, p.pos.x, p.pos.z, mate.pos.x, mate.pos.z);
+        if (r.d < 1.5 && r.t > 0.1 && r.t < 0.95) { laneClear = false; break; }
+      }
+      if (!laneClear) continue;
+      let nearest = Infinity;
+      for (const o of opp.players) {
+        if (o.isGK) continue;
+        nearest = Math.min(nearest, dist(o.pos.x, o.pos.z, mate.pos.x, mate.pos.z));
+      }
+      const score = -Math.abs(d - 27) * 0.25 + nearest * 0.9;
+      if (score > bestScore) { bestScore = score; best = mate; }
+    }
+    return best;
+  }
+
+  // ATTACK mode: a slow, easy-to-receive pass that keeps the move flowing.
+  attackPass(p, target, team, ctx) {
+    const ball = ctx.ball;
+    const lead = 0.4;
+    const tx = target.pos.x + target.vel.x * lead;
+    const tz = target.pos.z + target.vel.z * lead;
+    const dx = tx - p.pos.x;
+    const dz = tz - p.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 2) return;
+    const speed = clamp(d / 0.8, 10, 19);
+    const time = d / speed;
+    let loft = (0.4 - ball.pos.y + 0.5 * MATCH.gravity * time * time) / time;
+    loft = clamp(loft, 0.15, 2.4);
+    p.faceKick(dx, dz);
+    ball.kick(dx, dz, speed, loft, 0, p);
+    ball.passTarget = target;
+    target.setTarget(tx, tz);
+    p.kick(0.6);
+    p.kickCd = 0.9;
+    ctx.cb.onPass && ctx.cb.onPass(p, target);
+  }
+
+  bestPass(p, team, opp, ctx) {
+    const ball = ctx.ball;
+    let best = null;
+    for (const mate of team.players) {
+      if (mate === p || mate.isGK) continue;
+      const dx = mate.pos.x - p.pos.x;
+      const dz = mate.pos.z - p.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 4 || d > 45) continue;
+
+      let nearest = Infinity;
+      for (const o of opp.players) {
+        if (o.isGK) continue;
+        const od = dist(o.pos.x, o.pos.z, mate.pos.x, mate.pos.z);
+        if (od < nearest) nearest = od;
+      }
+      if (nearest < 2.3) continue;
+
+      let laneClear = true;
+      for (const o of opp.players) {
+        if (o.isGK) continue;
+        const r = pointLine(o.pos.x, o.pos.z, p.pos.x, p.pos.z, mate.pos.x, mate.pos.z);
+        if (r.d < 1.7 && r.t > 0.12 && r.t < 0.9) { laneClear = false; break; }
+      }
+      if (!laneClear) continue;
+
+      const progress = (mate.pos.x - p.pos.x) * team.attackDir;
+      let score = progress * 0.22 + nearest * 1.15 - d * 0.07;
+      if (mate.group === 'ATT') score += 2.4;
+      if (mate.group === 'MID') score += 0.8;
+      if (mate.pos.x * team.attackDir > PITCH.HL - 24) score += 2.6;
+
+      if (!best || score > best.score) best = { player: mate, score };
+    }
+    return best;
+  }
+
+  pass(p, target, team, ctx) {
+    const ball = ctx.ball;
+    if (!target) return;
+    const lead = 0.26;
+    const tx = target.pos.x + target.vel.x * lead;
+    const tz = target.pos.z + target.vel.z * lead;
+    const dx = tx - p.pos.x;
+    const dz = tz - p.pos.z;
+    const d = Math.hypot(dx, dz);
+    const err = (1 - this.diff.pass) * 0.42;
+    const ang = Math.atan2(dz, dx) + (Math.random() - 0.5) * err;
+    const power = clamp(d * 1.25, 10, 25);
+    const loft = d > 24 ? 1.8 : 0.12;
+    p.faceKick(Math.cos(ang), Math.sin(ang));
+    ball.kick(Math.cos(ang), Math.sin(ang), power, loft, (Math.random() - 0.5) * 0.25, p);
+    ball.passTarget = target;
+    target.setTarget(tx, tz);
+    p.kick(0.55);
+    p.kickCd = 0.6;
+    ctx.cb.onPass && ctx.cb.onPass(p, target);
+  }
+
+  shoot(p, team, aimZ, ctx) {
+    const ball = ctx.ball;
+    const goalX = team.goalX;
+    const dx = goalX - p.pos.x;
+    const dz = aimZ - p.pos.z;
+    const d = Math.hypot(dx, dz);
+    const err = (Math.random() - 0.5) * (this.diff.error / 22);
+    const ang = Math.atan2(dz, dx) + err;
+    const power = clamp(21 + d * 0.26, 21, 30);
+    const loft = 1.6 + Math.random() * 2.2;
+    p.faceKick(Math.cos(ang), Math.sin(ang));
+    ball.kick(Math.cos(ang), Math.sin(ang), power, loft, (Math.random() - 0.5) * 0.5, p);
+    p.kick(1);
+    p.kickCd = 1.15;
+    ctx.cb.onShoot && ctx.cb.onShoot(p, team);
+  }
+
+  updateTackles(dt, ctx) {
+    const ball = ctx.ball;
+    const owner = ball.owner;
+    if (!owner) return;
+    // During the user's brief aim window the opponents still press and
+    // block, but they do not steal the ball out from under the drag.
+    if (ctx.aimLock && owner.teamIndex === 0) return;
+    const opp = ctx.teams[1 - owner.teamIndex];
+    for (const p of opp.players) {
+      if (p.isGK || p.tackleCd > 0 || p.slideT > 0) continue;
+      const d = dist(p.pos.x, p.pos.z, owner.pos.x, owner.pos.z);
+      if (d < 1.25) {
+        let chance = this.diff.tackle * dt * 1.9;
+        if (ctx.attack && owner.teamIndex === 0) chance *= 0.3;
+        if (Math.random() < chance) {
+          ball.attach(p);
+          owner.stumble();
+          p.tackleCd = 1.25;
+          p.slide();
+          ctx.cb.onTackle && ctx.cb.onTackle(p, owner);
+          return;
+        }
+      }
+    }
+  }
+}
