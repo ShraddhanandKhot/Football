@@ -3,7 +3,7 @@ import {
   PITCH, MATCH, DIFF, TEAMS, getFormation, mirrorFormation,
   clamp, lerp, rand, dist2D, smoothstep,
 } from './config.js?v=40';
-import { buildWorld } from './world.js?v=40';
+import { buildWorld } from './world.js?v=41';
 import { createTeam } from './player.js?v=40';
 import { Ball } from './ball.js?v=40';
 import { AI } from './ai.js?v=40';

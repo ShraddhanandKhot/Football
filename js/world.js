@@ -266,6 +266,101 @@ function makeAdTexture(text, bg, fg) {
 }
 
 // ---------------------------------------------------------------------------
+// Sponsor logo boards
+// ---------------------------------------------------------------------------
+// Real brand marks supplied in public/logos. The board is painted with a
+// backdrop immediately, then repainted once the image decodes, so the world
+// never waits on the network.
+const sponsorTexCache = new Map();
+
+function makeSponsorBoardTexture(key, url, draw) {
+  if (sponsorTexCache.has(key)) return sponsorTexCache.get(key);
+
+  const img = new Image();
+  let ready = false;
+  const tex = canvasTex(1024, 140, (g, w, h) => draw(g, w, h, null));
+  const repaint = () => {
+    if (!ready) return;
+    const c = tex.image;
+    draw(c.getContext('2d'), c.width, c.height, img);
+    tex.needsUpdate = true;
+  };
+  img.onload = () => { ready = true; repaint(); };
+  img.onerror = () => {}; // keep the painted fallback
+  img.decoding = 'async';
+  img.src = url;
+
+  sponsorTexCache.set(key, tex);
+  return tex;
+}
+
+function boardBackdrop(g, w, h, bg) {
+  g.fillStyle = bg;
+  g.fillRect(0, 0, w, h);
+
+  // Angled LED sheen, matching the text boards.
+  g.fillStyle = 'rgba(255,255,255,.09)';
+  for (let i = -h; i < w; i += 34) {
+    g.beginPath();
+    g.moveTo(i, h);
+    g.lineTo(i + h, 0);
+    g.lineTo(i + h + 10, 0);
+    g.lineTo(i + 10, h);
+    g.fill();
+  }
+
+  // Soft top highlight / bottom shadow for depth.
+  const grad = g.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, 'rgba(255,255,255,.16)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,0)');
+  grad.addColorStop(1, 'rgba(0,0,0,.16)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, w, h);
+}
+
+function drawContained(g, img, x, y, boxW, boxH) {
+  const s = Math.min(boxW / img.width, boxH / img.height);
+  const w = img.width * s;
+  const h = img.height * s;
+  g.drawImage(img, x + (boxW - w) / 2, y + (boxH - h) / 2, w, h);
+}
+
+function drawLockupLoop(g, w, h, img, count) {
+  // Repeat the full logo lockup across the band, like a real LED ad loop.
+  const logoH = h * 0.9;
+  const slot = w / count;
+  for (let i = 0; i < count; i++) {
+    drawContained(g, img, i * slot + slot * 0.08, (h - logoH) / 2, slot * 0.84, logoH);
+  }
+}
+
+function drawAdidasBoard(g, w, h, img) {
+  boardBackdrop(g, w, h, '#f4f6f7');
+  if (!img) {
+    g.fillStyle = '#0b0b0b';
+    g.font = `italic 900 ${Math.round(h * 0.5)}px "Segoe UI", Arial, sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('adidas', w / 2, h / 2 + 2);
+    return;
+  }
+  drawLockupLoop(g, w, h, img, 4);
+}
+
+function drawMcdonaldsBoard(g, w, h, img) {
+  boardBackdrop(g, w, h, '#d52b1e');
+  if (!img) {
+    g.fillStyle = '#ffc72c';
+    g.font = `italic 900 ${Math.round(h * 0.5)}px "Segoe UI", Arial, sans-serif`;
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText("McDonald's", w / 2, h / 2 + 2);
+    return;
+  }
+  drawLockupLoop(g, w, h, img, 4);
+}
+
+// ---------------------------------------------------------------------------
 // Goals
 // ---------------------------------------------------------------------------
 // Grid across a surface whose top edge runs (x1,y1) -> (x2,y2), spanning z1..z2.
@@ -600,6 +695,19 @@ export function buildWorld(scene, renderer) {
     ['MATCH DAY', '#0d5cc0', '#ffce7a'],
   ];
   const adTex = adData.map(([t, bg, fg]) => makeAdTexture(t, bg, fg));
+  const sponsorAdidas = makeSponsorBoardTexture(
+    'adidas', new URL('../public/logos/adidas.webp', import.meta.url).href, drawAdidasBoard
+  );
+  const sponsorMcd = makeSponsorBoardTexture(
+    'mcdonalds', new URL('../public/logos/mcdonalds.webp', import.meta.url).href, drawMcdonaldsBoard
+  );
+  // Sponsor and house ads alternate around the ground.
+  const adPool = [
+    sponsorAdidas, adTex[0], sponsorMcd, adTex[1],
+    sponsorAdidas, adTex[2], sponsorMcd, adTex[5],
+  ];
+  let adCursor = 0;
+  const nextAd = () => adPool[adCursor++ % adPool.length];
   const adGeo = new THREE.PlaneGeometry(7.2, 0.95);
   const boards = [];
   const addBoard = (tex, x, z, rotY) => {
@@ -611,13 +719,13 @@ export function buildWorld(scene, renderer) {
   };
   for (let i = 0; i < 4; i++) {
     const x = -24 + i * 16;
-    addBoard(adTex[i % adTex.length], x, -PITCH.HW - 1.15, 0);
-    addBoard(adTex[(i + 2) % adTex.length], x, PITCH.HW + 1.15, Math.PI);
+    addBoard(nextAd(), x, -PITCH.HW - 1.15, 0);
+    addBoard(nextAd(), x, PITCH.HW + 1.15, Math.PI);
   }
   for (let i = 0; i < 3; i++) {
     const z = -20 + i * 20;
-    addBoard(adTex[(i + 1) % adTex.length], -PITCH.HL - 2.65, z, Math.PI / 2);
-    addBoard(adTex[(i + 4) % adTex.length], PITCH.HL + 2.65, z, -Math.PI / 2);
+    addBoard(nextAd(), -PITCH.HL - 2.65, z, Math.PI / 2);
+    addBoard(nextAd(), PITCH.HL + 2.65, z, -Math.PI / 2);
   }
 
 
