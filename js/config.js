@@ -22,7 +22,7 @@ export const PITCH = {
 export const MATCH = {
   duration: 180,        // 3-minute arcade match
   kickoffDelay: 2.2,
-  goalPause: 3.4,
+  goalPause: 4.3,
   outPause: 1.1,
   playerSpeed: 6.2,     // m/s
   sprintSpeed: 7.2,
@@ -42,6 +42,14 @@ export const DIFF = {
     keeper: 0.55,
     press: 0.55,
     error: 2.6,
+    // How readily possession changes hands. Your team is strongly
+    // favoured on every 50/50: you win the ball back fast and loose
+    // balls almost always end up with one of your players.
+    oppSteal: 0.35,    // multiplier on opponent tackle success vs you
+    oppKeep: 0.20,     // chance a won challenge gives them clean possession
+    userSteal: 2.20,   // multiplier on your team's tackle success
+    userPickup: 1.55,  // loose-ball reach/speed bonus for your team
+    oppPickup: 0.85,   // loose-ball reach/speed for the opposition
   },
   normal: {
     label: 'NORMAL',
@@ -53,6 +61,11 @@ export const DIFF = {
     keeper: 0.75,
     press: 0.8,
     error: 1.7,
+    oppSteal: 0.60,
+    oppKeep: 0.45,
+    userSteal: 1.55,
+    userPickup: 1.32,
+    oppPickup: 1.0,
   },
   hard: {
     label: 'HARD',
@@ -64,6 +77,13 @@ export const DIFF = {
     keeper: 0.92,
     press: 1.0,
     error: 1.0,
+    // Hard is only a little harder than normal: the opposition wins a
+    // few more 50/50s, but your team still usually comes away with it.
+    oppSteal: 0.85,
+    oppKeep: 0.65,
+    userSteal: 1.3,
+    userPickup: 1.2,
+    oppPickup: 1.05,
   },
 };
 

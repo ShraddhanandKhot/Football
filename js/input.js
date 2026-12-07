@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { clamp } from './config.js?v=31';
+import { clamp } from './config.js?v=40';
 
 // ---------------------------------------------------------------------------
 // Pointer / touch / keyboard input. Drag = shoot, tap = move, RMB = pass.

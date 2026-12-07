@@ -8,5 +8,8 @@ desktop.ini
 .idea/
 *.log
 
+# Local build / asset-processing scratch space (Blender, renders, tests)
+.work/
+
 # Third-party reference art (not part of the shipped game)
 Referencedesign.png

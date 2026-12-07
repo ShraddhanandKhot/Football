@@ -1,4 +1,4 @@
-import { PITCH, MATCH, clamp, rand } from './config.js?v=31';
+import { PITCH, MATCH, clamp, rand } from './config.js?v=40';
 
 // ---------------------------------------------------------------------------
 // Team AI: shape, pressing, passing, shooting, keeper.
@@ -48,23 +48,21 @@ export class AI {
       const oppHasBall = owner && owner.teamIndex !== team.index;
 
       if (ctx.attack && team.index === 1) {
-        // ATTACK mode: the opposition holds a compact block in front of its
-        // goal and only sends the nearest one or two players to press. It
-        // never builds up or counter-attacks.
+        // ATTACK mode: the opposition is spread over the whole pitch in its
+        // formation — not parked in a block in front of its goal. It keeps
+        // that spread shape and only the nearest player steps to the ball,
+        // so passes have to be threaded through the whole team.
         const outfield = team.players.filter((p) => !p.isGK && p !== active);
         const sorted = outfield.slice().sort((a, b) =>
           dist(a.pos.x, a.pos.z, ball.pos.x, ball.pos.z) -
           dist(b.pos.x, b.pos.z, ball.pos.x, ball.pos.z));
-        const pressers = new Set();
-        if (owner && owner.teamIndex === 0) {
-          for (let i = 0; i < Math.min(2, sorted.length); i++) {
-            if (dist(sorted[i].pos.x, sorted[i].pos.z, ball.pos.x, ball.pos.z) < 13) {
-              pressers.add(sorted[i]);
-            }
-          }
-        }
+        const presser = (owner && owner.teamIndex === 0 && sorted[0] &&
+          dist(sorted[0].pos.x, sorted[0].pos.z, ball.pos.x, ball.pos.z) < 9)
+          ? sorted[0] : null;
+        const shiftX = clamp(ball.pos.x * 0.16, -10, 10);
+        const shiftZ = clamp(ball.pos.z * 0.13, -6, 6);
         for (const p of outfield) {
-          if (pressers.has(p)) {
+          if (p === presser) {
             const ox = owner ? owner.pos.x : ball.pos.x;
             const oz = owner ? owner.pos.z : ball.pos.z;
             const dx = ox - p.pos.x;
@@ -72,13 +70,12 @@ export class AI {
             const len = Math.hypot(dx, dz) || 1;
             p.setTarget(ox - (dx / len) * 0.9, oz - (dz / len) * 0.9);
           } else {
-            const shiftX = clamp(ball.pos.x * 0.12, -8, 8);
-            const shiftZ = clamp(ball.pos.z * 0.16, -5.5, 5.5);
-            let tx = p.baseX + shiftX;
-            // Always stay goal-side of the ball.
-            tx = clamp(Math.max(tx, ball.pos.x + 4), ball.pos.x + 3, PITCH.HL - 4);
-            const tz = clamp(p.baseZ + shiftZ, -PITCH.HW + 3, PITCH.HW - 3);
-            p.setTarget(tx, tz);
+            // Hold the spread: every player keeps his slot all over the
+            // pitch, shifting only slightly with the ball.
+            p.setTarget(
+              clamp(p.baseX + shiftX, -PITCH.HL + 2, PITCH.HL - 2),
+              clamp(p.baseZ + shiftZ, -PITCH.HW + 3, PITCH.HW - 3)
+            );
           }
         }
         const gk = team.players[0];
@@ -272,7 +269,9 @@ export class AI {
         const dx = gx - owner.pos.x;
         const dz = 0 - owner.pos.z;
         const len = Math.hypot(dx, dz) || 1;
-        p.setTarget(owner.pos.x + (dx / len) * 1.35, owner.pos.z + (dz / len) * 1.35);
+        // Get right in between the carrier and goal so the challenge
+        // actually lands (tackles trigger inside 1.25 m).
+        p.setTarget(owner.pos.x + (dx / len) * 0.85, owner.pos.z + (dz / len) * 0.85);
       } else {
         p.setTarget(ball.pos.x, ball.pos.z);
       }
@@ -343,6 +342,7 @@ export class AI {
         }
       }
       p.setTarget(gx + dirToField * 1.4, 0);
+      p.targetFacing = dirToField > 0 ? 0 : Math.PI;
       return;
     }
 
@@ -371,6 +371,7 @@ export class AI {
     }
 
     p.setTarget(tx, tz);
+    p.targetFacing = dirToField > 0 ? 0 : Math.PI;
   }
 
   // ATTACK mode: choose a safe outlet ahead of the keeper (midfield).
@@ -507,15 +508,39 @@ export class AI {
     // During the user's brief aim window the opponents still press and
     // block, but they do not steal the ball out from under the drag.
     if (ctx.aimLock && owner.teamIndex === 0) return;
+    // The ATTACK restart gets a short grace period before challenges count.
+    if (ctx.attackGrace > 0 && owner.teamIndex === 0) return;
     const opp = ctx.teams[1 - owner.teamIndex];
+    // Your team is the one challenging when the opposition is carrying.
+    const userChallenge = owner.teamIndex === 1;
+
     for (const p of opp.players) {
       if (p.isGK || p.tackleCd > 0 || p.slideT > 0) continue;
       const d = dist(p.pos.x, p.pos.z, owner.pos.x, owner.pos.z);
       if (d < 1.25) {
         let chance = this.diff.tackle * dt * 1.9;
-        if (ctx.attack && owner.teamIndex === 0) chance *= 0.3;
+        if (userChallenge) {
+          // Your players win the ball back quickly at every difficulty.
+          chance *= this.diff.userSteal ?? 1;
+        } else {
+          // Opposition challenges are dialled by difficulty. Attack mode
+          // keeps them rare so the drill stays about building moves.
+          chance *= this.diff.oppSteal ?? 1;
+          if (ctx.attack) chance *= 0.25;
+        }
         if (Math.random() < chance) {
-          ball.attach(p);
+          if (userChallenge || ctx.attack || Math.random() < (this.diff.oppKeep ?? 0)) {
+            ball.attach(p);
+          } else {
+            // In a match a challenge knocks the ball loose instead of
+            // gifting clean possession, so the 50/50 is decided by the
+            // pickup bias (which favours your team). It squirts away
+            // from the tackler, back toward your supporting players.
+            const ang = Math.atan2(owner.pos.z - p.pos.z, owner.pos.x - p.pos.x)
+              + (Math.random() - 0.5) * 0.9;
+            const sp = rand(5, 8.5);
+            ball.kick(Math.cos(ang), Math.sin(ang), sp, rand(0.1, 0.6), 0, p);
+          }
           owner.stumble();
           p.tackleCd = 1.25;
           p.slide();

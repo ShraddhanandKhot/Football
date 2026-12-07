@@ -1,15 +1,19 @@
 import * as THREE from '../vendor/three.module.js';
 import {
   PITCH, MATCH, DIFF, TEAMS, getFormation, mirrorFormation,
-  clamp, lerp, rand, dist2D,
-} from './config.js?v=31';
-import { buildWorld } from './world.js?v=31';
-import { createTeam } from './player.js?v=31';
-import { Ball } from './ball.js?v=31';
-import { AI } from './ai.js?v=31';
-import { Input } from './input.js?v=31';
-import { HUD } from './hud.js?v=31';
-import { GameAudio } from './audio.js?v=31';
+  clamp, lerp, rand, dist2D, smoothstep,
+} from './config.js?v=40';
+import { buildWorld } from './world.js?v=40';
+import { createTeam } from './player.js?v=40';
+import { Ball } from './ball.js?v=40';
+import { AI } from './ai.js?v=40';
+import { Input } from './input.js?v=40';
+import { HUD } from './hud.js?v=40';
+import { GameAudio } from './audio.js?v=40';
+import { preloadCharacters } from './characters.js?v=40';
+
+// Start fetching the rigged striker/keeper while the menu is up.
+preloadCharacters();
 
 // ---------------------------------------------------------------------------
 // Boot
@@ -125,6 +129,8 @@ const S = {
   aimLockT: 0,
   attackPending: 0,
   attackPendingType: '',
+  attackAutoShotT: 0.45,
+  attackGraceT: 0,
   hoverMate: null,
   hoverPassT: 0,
   elapsed: 0,
@@ -135,6 +141,9 @@ const S = {
     turn: 0, round: 1, kicks: [0, 0], score: [0, 0], saves: [0, 0],
     phase: 'idle', timer: 0, shotTimer: 0, aiTimer: 0,
     taker: null, keeper: null, gkDir: 0,
+    // Each team uses a different outfield player for every kick.
+    takerOrder: [9, 10, 8, 7, 6, 5, 4, 3, 2, 1],
+    dejected: null,
   },
 };
 
@@ -165,6 +174,8 @@ const input = new Input(canvas, camera, {
     if (S.mode === 'play' && S.active && ball.owner === S.active) {
       S.aimLock = true;
       S.aimLockT = 1.5;
+      // Give the user time to line up a drag shot in ATTACK mode.
+      S.attackAutoShotT = Math.max(S.attackAutoShotT, 1.6);
     }
   },
   onAimEnd: () => {
@@ -229,27 +240,13 @@ function clearTeams() {
 
 function buildTeams() {
   clearTeams();
-  if (S.gameMode === 'attack') {
-    // Real 11v11, but the opponent sits deeper and only defends.
-    S.teams = [
-      makeTeam(S.homeTeam, 0, S.homeTeam.formation),
-      makeTeam(S.awayTeam, 1, S.awayTeam.formation),
-    ];
-    const opp = S.teams[1];
-    for (const p of opp.players) {
-      if (p.isGK) continue;
-      // Compact defensive block in front of their own goal (+X end).
-      const depth = p.group === 'DEF' ? 13 : p.group === 'MID' ? 21 : 29;
-      p.baseX = PITCH.HL - depth;
-      p.baseZ = clamp(p.baseZ, -PITCH.HW + 4, PITCH.HW - 4);
-      p.reset(p.baseX, p.baseZ, Math.PI);
-    }
-  } else {
-    S.teams = [
-      makeTeam(S.homeTeam, 0, S.homeTeam.formation),
-      makeTeam(S.awayTeam, 1, S.awayTeam.formation),
-    ];
-  }
+  // ATTACK mode uses the same 11v11 shape as MATCH. The difference is in the
+  // AI: the opposition is spread across the whole pitch and only challenges
+  // when the ball comes near, instead of sitting in a deep block.
+  S.teams = [
+    makeTeam(S.homeTeam, 0, S.homeTeam.formation),
+    makeTeam(S.awayTeam, 1, S.awayTeam.formation),
+  ];
 }
 
 function allPlayers() {
@@ -390,7 +387,7 @@ function togglePause() {
   if (S.paused) {
     hud.setPauseLine(S.mode === 'play' ? 'Take a breath. The match is waiting.' : 'Match paused.');
   } else if (S.mode === 'penalty' && S.pen.turn === 1 &&
-             (S.pen.phase === 'save' || S.pen.phase === 'shot')) {
+             (S.pen.phase === 'save' || S.pen.phase === 'runup' || S.pen.phase === 'shot')) {
     hud.setPenaltyButtons(true);
   }
 }
@@ -503,9 +500,9 @@ function updateAutoActive(p, dt) {
   if (owner && owner.teamIndex === 0) {
     if (owner === p) {
       // Dribble toward the opposition goal; steer around the nearest defender.
-      // While aiming, the carrier slows down (see updatePlay) but keeps moving.
+      // ATTACK mode keeps pushing into the box so the move ends in a shot.
       const goalX = team.goalX;
-      let tx = goalX - 9;
+      let tx = goalX - (S.gameMode === 'attack' ? 8 : 9);
       let tz = clamp(p.pos.z * 0.45, -14, 14);
       let nearest = null;
       let nd = 5.5;
@@ -531,12 +528,71 @@ function updateAutoActive(p, dt) {
     return;
   }
 
-  // Opponent has the ball: auto-defend, stay goal-side.
+  // Opponent has the ball: auto-defend, get between the carrier and goal.
   const gx = team.ownGoalX;
   const dx = gx - owner.pos.x;
   const dz = 0 - owner.pos.z;
   const len = Math.hypot(dx, dz) || 1;
-  p.setTarget(owner.pos.x + (dx / len) * 1.4, owner.pos.z + (dz / len) * 1.4);
+  p.setTarget(owner.pos.x + (dx / len) * 0.95, owner.pos.z + (dz / len) * 0.95);
+}
+
+// ---------------------------------------------------------------------------
+// ATTACK mode: if the user does not drag a shot once the carrier reaches the
+// box, take a sensible shot automatically.  The drill always resolves instead
+// of letting the player stall in front of goal.
+// ---------------------------------------------------------------------------
+function maybeAttackAutoShoot(p, dt) {
+  if (S.gameMode !== 'attack' || S.mode !== 'play' || S.attackPending > 0) return;
+  if (!p || p !== S.active || ball.owner !== p) return;
+  const goalX = S.teams[0].goalX;
+  const dGoal = dist2D(p.pos.x, p.pos.z, goalX, 0);
+  if (dGoal > 16 || p.kickCd > 0 || input.aim.active) {
+    S.attackAutoShotT = Math.max(S.attackAutoShotT, 0.45);
+    return;
+  }
+  let pressure = Infinity;
+  for (const o of S.teams[1].players) {
+    if (o.isGK) continue;
+    pressure = Math.min(pressure, dist2D(o.pos.x, o.pos.z, p.pos.x, p.pos.z));
+  }
+  if (pressure < 1.5) return;
+  S.attackAutoShotT -= dt;
+  if (S.attackAutoShotT > 0) return;
+  S.attackAutoShotT = 1.4 + Math.random() * 0.7;
+  attackAutoShoot(p);
+}
+
+function attackAutoShoot(p) {
+  const goalX = S.teams[0].goalX;
+  const gk = S.teams[1].players[0];
+  // Aim away from the keeper, into a corner of the goal.
+  const keepSide = Math.sign(gk ? gk.pos.z : 0) || (Math.random() < 0.5 ? -1 : 1);
+  let aimZ = -keepSide * PITCH.goalW * 0.31 + (Math.random() - 0.5) * 0.5;
+  aimZ = clamp(aimZ, -PITCH.goalW * 0.36, PITCH.goalW * 0.36);
+  const aimY = 0.55 + Math.random() * 0.45;
+  const dx = goalX - ball.pos.x;
+  const dz = aimZ - ball.pos.z;
+  const dist = Math.hypot(dx, dz) || 1;
+  const speed = clamp(28 + dist * 0.2, 28, 33);
+  const time = dist / speed;
+  let loft = (aimY - ball.pos.y + 0.5 * MATCH.gravity * time * time) / time;
+  loft = clamp(loft, 0.25, 5);
+
+  p.faceKick(dx, dz);
+  p.kickCd = 0.95;
+  p.kick(1, () => {
+    if (ball.owner !== p) return;
+    const ix = goalX - ball.pos.x;
+    const iz = aimZ - ball.pos.z;
+    const idist = Math.hypot(ix, iz) || 1;
+    const itime = idist / speed;
+    let iloft = (aimY - ball.pos.y + 0.5 * MATCH.gravity * itime * itime) / itime;
+    iloft = clamp(iloft, 0.25, 5);
+    ball.kick(ix, iz, speed, iloft, (Math.random() - 0.5) * 0.14, p);
+    S.shots[0]++;
+    S.shake = Math.max(S.shake, 0.1);
+    audio.kick(0.9);
+  });
 }
 
 function showFailed() {
@@ -663,20 +719,25 @@ function userDragAction(a) {
   if (target.type === 'goal') {
     const dx = target.x - ball.pos.x;
     const dz = target.z - ball.pos.z;
-    const dist = Math.hypot(dx, dz) || 1;
-    const speed = 20 + a.power * 11;
-    const time = Math.max(0.08, dist / speed);
-    let loft = (target.y - ball.pos.y + 0.5 * MATCH.gravity * time * time) / time;
-    loft = clamp(loft, 0.2, 8);
     p.faceKick(dx, dz);
-    ball.kick(dx, dz, speed, loft, (Math.random() - 0.5) * 0.16, p);
-    p.kick(1);
     p.kickCd = 0.65;
-    S.shots[0]++;
-    S.shake = 0.22;
     S.userPass.active = false;
-    audio.kick(a.power);
     hideAimVisuals();
+    p.kick(1, () => {
+      if (ball.owner !== p) return;
+      // Fire on the foot-contact frame, from where the ball actually is.
+      const ix = target.x - ball.pos.x;
+      const iz = target.z - ball.pos.z;
+      const idist = Math.hypot(ix, iz) || 1;
+      const ispeed = 20 + a.power * 11;
+      const itime = Math.max(0.08, idist / ispeed);
+      let iloft = (target.y - ball.pos.y + 0.5 * MATCH.gravity * itime * itime) / itime;
+      iloft = clamp(iloft, 0.2, 8);
+      ball.kick(ix, iz, ispeed, iloft, (Math.random() - 0.5) * 0.16, p);
+      S.shots[0]++;
+      S.shake = 0.22;
+      audio.kick(a.power);
+    });
     return;
   }
 
@@ -700,20 +761,25 @@ function userDragAction(a) {
   const dz = tz - ball.pos.z;
   const dist = Math.hypot(dx, dz);
   if (dist < 0.7) return;
-  const speed = clamp(dist / flight, 11, 26);
-  const time = dist / speed;
-  let loft = (0.3 - ball.pos.y + 0.5 * MATCH.gravity * time * time) / time;
-  loft = clamp(loft, 0.1, 2.4);
 
   p.faceKick(dx, dz);
-  ball.kick(dx, dz, speed, loft, 0, p);
   ball.passTarget = passPlayer;
   if (passPlayer) passPlayer.setTarget(tx, tz);
   S.userPass = { active: true, time: S.elapsed, target: passPlayer };
-  p.kick(0.55);
   p.kickCd = 0.5;
-  audio.pass();
   hideAimVisuals();
+  p.kick(0.55, () => {
+    if (ball.owner !== p) return;
+    const ix = tx - ball.pos.x;
+    const iz = tz - ball.pos.z;
+    const idist = Math.hypot(ix, iz) || 1;
+    const ispeed = clamp(idist / flight, 11, 26);
+    const itime = idist / ispeed;
+    let iloft = (0.3 - ball.pos.y + 0.5 * MATCH.gravity * itime * itime) / itime;
+    iloft = clamp(iloft, 0.1, 2.4);
+    ball.kick(ix, iz, ispeed, iloft, 0, p);
+    audio.pass();
+  });
 }
 
 function userShoot(a) {
@@ -754,14 +820,24 @@ function userShoot(a) {
 
   const power = 16 + a.power * 14;
   const loft = 0.8 + a.power * 2.4;
-  S.active.faceKick(dx, dz);
-  ball.kick(dx, dz, power, loft, (Math.random() - 0.5) * 0.22, S.active);
-  S.active.kick(1);
-  S.active.kickCd = 0.65;
-  S.shots[0]++;
-  S.shake = 0.22;
-  audio.kick(a.power);
+  const shooter = S.active;
+  shooter.faceKick(dx, dz);
+  shooter.kickCd = 0.65;
   hideAimVisuals();
+  shooter.kick(1, () => {
+    if (ball.owner !== shooter) return;
+    let ix = a.x - ball.pos.x;
+    let iz = a.z - ball.pos.z;
+    if (Math.hypot(ix, iz) < 0.8) {
+      const f = shooter.forward();
+      ix = f.x;
+      iz = f.z;
+    }
+    ball.kick(ix, iz, power, loft, (Math.random() - 0.5) * 0.22, shooter);
+    S.shots[0]++;
+    S.shake = 0.22;
+    audio.kick(a.power);
+  });
 }
 
 // Pointing the cursor at a teammate passes to them — nothing passes on its own.
@@ -847,13 +923,17 @@ function passToward(point, lob) {
   p.faceKick(dx, dz);
   const power = clamp(d * 1.22, 10, 26);
   const loft = lob ? 4.2 : d > 24 ? 1.5 : 0.1;
-  ball.kick(dx, dz, power, loft, 0, p);
   ball.passTarget = target;
   if (target) target.setTarget(tx, tz);
   S.userPass = { active: true, time: S.elapsed, target };
-  p.kick(lob ? 0.7 : 0.55);
   p.kickCd = 0.5;
-  audio.pass();
+  p.kick(lob ? 0.7 : 0.55, () => {
+    if (ball.owner !== p) return;
+    const ix = tx - ball.pos.x;
+    const iz = tz - ball.pos.z;
+    ball.kick(ix, iz, power, loft, 0, p);
+    audio.pass();
+  });
   return true;
 }
 
@@ -881,13 +961,18 @@ function userPassTo(target) {
   S.active.faceKick(dx, dz);
   const power = clamp(d * 1.22, 10, 25);
   const loft = d > 22 ? 1.5 : 0.1;
-  ball.kick(dx, dz, power, loft, 0, S.active);
+  const passer = S.active;
   ball.passTarget = target;
   target.setTarget(tx, tz);
   S.userPass = { active: true, time: S.elapsed, target };
-  S.active.kick(0.55);
-  S.active.kickCd = 0.5;
-  audio.pass();
+  passer.kickCd = 0.5;
+  passer.kick(0.55, () => {
+    if (ball.owner !== passer) return;
+    const ix = tx - ball.pos.x;
+    const iz = tz - ball.pos.z;
+    ball.kick(ix, iz, power, loft, 0, passer);
+    audio.pass();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -978,13 +1063,14 @@ function startAttack() {
   S.time = MATCH.duration;
   S.attackPending = 0;
   S.attackPendingType = '';
+  S.attackAutoShotT = 0.45;
   S.userPass.active = false;
   hud.setScore(0, 0);
   hud.setTime(S.time);
   hud.setPossession(0.5);
-  hud.setHint('AUTO RUN · ARROWS / WASD TO RUN · POINT AT A MATE TO PASS');
+  hud.setHint('AUTO RUN · DRAG TO SHOOT · ARROWS / WASD TO RUN');
   hud.setPenaltyMode(false);
-  hud.setButtonsVisible(false);
+  hud.setButtonsVisible(true);
   hud.setPenaltyButtons(false);
   input.setEnabled(true);
   resetAttack('KICK OFF');
@@ -996,7 +1082,9 @@ function resetAttack(label) {
   S.paused = false;
   S.attackPending = 0;
   S.attackPendingType = '';
+  S.attackAutoShotT = 0.45;
   S.userPass.active = false;
+  S.scorer = null;
 
   for (const team of S.teams) {
     for (const p of team.players) {
@@ -1019,26 +1107,56 @@ function resetAttack(label) {
   const gk = S.teams[0].players[0];
   gk.reset(-PITCH.HL + 5.5, 0, 0);
   gk.saveReach = 1.2;
-  gk.kickCd = 0.55;
+  gk.kickCd = 0.6;
   const oppGk = S.teams[1].players[0];
-  oppGk.saveReach = 0.3;
+  oppGk.saveReach = 0.18;
 
-  ball.reset(gk.pos.x + 0.6, 0);
-  ball.attach(gk);
-  ball.lastTouch = gk;
+  // Put the ball at a midfielder's feet so the drill starts immediately.
+  // Waiting on a keeper pass made ATTACK feel stuck, especially when the
+  // opposition's spread blocked the first outlet.
+  const startX = -PITCH.HL + 26;
+  const outfield = S.teams[0].players.filter((p) => !p.isGK);
+  const taker = outfield.find((p) => p.group === 'MID') || outfield[4] || outfield[0];
+  taker.reset(startX, 0, 0);
+  taker.kickCd = 0;
+  taker.tackleCd = 0;
+  taker.stunT = 0;
+
+  // Kick-off rule: no opponent inside 9.15 m of the ball at the restart.
+  for (const o of S.teams[1].players) {
+    if (o.isGK) continue;
+    const dx = o.pos.x - startX;
+    const dz = o.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (d < 9.6) {
+      const nx = d > 0.01 ? dx / d : 1;
+      const nz = d > 0.01 ? dz / d : 0;
+      o.reset(
+        clamp(startX + nx * 10.5, -PITCH.HL + 2, PITCH.HL - 2),
+        clamp(nz * 10.5, -PITCH.HW + 2, PITCH.HW - 2),
+        Math.PI
+      );
+      o.kickCd = 0.6;
+    }
+  }
+
+  ball.reset(startX + 0.55, 0);
+  ball.attach(taker);
+  ball.lastTouch = taker;
   ball.passTarget = null;
   ball.live = true;
   ball.ignore = null;
   ball.ignoreT = 0;
+  S.attackGraceT = 1.1;
 
-  setActive(null);
+  setActive(taker);
   input.setEnabled(true);
   input.moveTarget = null;
   hud.setScore(S.score[0], 0);
   hud.setTime(S.time);
-  hud.setHint('AUTO RUN · ARROWS / WASD TO RUN · POINT AT A MATE TO PASS');
+  hud.setHint('YOU HAVE THE BALL · DRAG TO SHOOT · ARROWS / WASD TO RUN');
   hideAimVisuals();
-  if (label) hud.message(label, 'KEEPER STARTS THE ATTACK', '');
+  if (label) hud.message(label, 'BALL IS YOURS', '');
 }
 
 function attackGoal(teamIndex) {
@@ -1051,7 +1169,21 @@ function attackGoal(teamIndex) {
   hud.setScore(S.score[0], 0);
   hud.message('GOAL!', 'GREAT FINISH', 'goal');
   audio.goal();
-  S.attackPending = 1.6;
+
+  // Find the scorer so the camera can track him, then send him and the
+  // nearby attackers to the corner for the somersault celebration.
+  let scorer = null;
+  let sd = Infinity;
+  for (const p of S.teams[0].players) {
+    if (p.isGK) continue;
+    const d = dist2D(p.pos.x, p.pos.z, ball.pos.x, ball.pos.z);
+    if (d < sd) { sd = d; scorer = p; }
+  }
+  S.scorer = scorer;
+  celebrateTeam(S.teams[0], ball.pos.z, scorer);
+
+  // Long enough to show the sprint to the corner and the somersault.
+  S.attackPending = 4.6;
   S.attackPendingType = 'goal';
   S.userPass.active = false;
   input.setEnabled(false);
@@ -1083,6 +1215,7 @@ function attackOut() {
 function updatePlay(dt) {
   S.time -= dt;
   S.switchLock = Math.max(0, S.switchLock - dt);
+  S.attackGraceT = Math.max(0, S.attackGraceT - dt);
   if (S.time <= 0) {
     S.time = 0;
     fullTime();
@@ -1098,7 +1231,7 @@ function updatePlay(dt) {
       const wasGoal = S.attackPendingType === 'goal';
       S.attackPending = 0;
       S.attackPendingType = '';
-      resetAttack(wasGoal ? 'GOAL' : 'KEEPER RESTART');
+      resetAttack(wasGoal ? 'GOAL' : 'RESTART');
     }
     return;
   }
@@ -1118,6 +1251,7 @@ function updatePlay(dt) {
     diff: S.diff,
     aimLock: S.aimLock,
     attack: S.gameMode === 'attack',
+    attackGrace: S.attackGraceT,
     cb: {
       onPass: () => audio.pass(),
       onShoot: (p, team) => {
@@ -1136,6 +1270,7 @@ function updatePlay(dt) {
   if (p) {
     updateAutoActive(p, dt);
     p.move(dt, input.aim.active ? 0.35 : 1);
+    maybeAttackAutoShoot(p, dt);
   }
 
   for (const team of S.teams) {
@@ -1173,8 +1308,9 @@ function updatePlay(dt) {
   ball.update(dt, allPlayers(), ballEvents);
   updatePossession();
 
-  // ATTACK mode: any opponent touch ends the attack immediately.
-  if (S.gameMode === 'attack' && S.attackPending === 0) {
+  // ATTACK mode: any opponent touch ends the attack immediately, but the
+  // restart gets a short grace so the first touch is not stolen instantly.
+  if (S.gameMode === 'attack' && S.attackPending === 0 && S.attackGraceT <= 0) {
     if (ball.owner && ball.owner.teamIndex === 1) {
       attackFailed('INTERCEPTED');
       return;
@@ -1232,7 +1368,9 @@ function updateGoal(dt) {
   const sdt = dt * slow;
 
   for (const p of allPlayers()) {
-    p.update(sdt);
+    // Everyone in the corner celebration moves in real time; the rest of the
+    // pitch stays in the brief slow-motion beat.
+    p.update(p.celebrateT > 0 ? dt : sdt);
   }
   ball.updateVisual();
   updateCamera(dt);
@@ -1278,6 +1416,7 @@ function startPenalties() {
   S.pen.taker = null;
   S.pen.keeper = null;
   S.pen.gkDir = 0;
+  S.pen.dejected = null;
   S.score = [0, 0];
   hud.setScore(0, 0);
   hud.setPenaltyMode(true);
@@ -1294,12 +1433,18 @@ function setupPenaltyKick() {
   S.paused = false;
   const turn = S.pen.turn;
   S.pen.phase = turn === 0 ? 'aim' : 'save';
-  S.pen.aiTimer = turn === 1 ? 1.8 : 0;
+  S.pen.aiTimer = turn === 1 ? 1.35 : 0;
   S.pen.shotTimer = 0;
   S.pen.timer = 0;
   S.pen.gkDir = 0;
+  S.pen.gkDanceT = Math.random() * 3;
   S.pen.taker = null;
   S.pen.keeper = null;
+  S.pen.pending = null;
+  S.pen.runT = 0;
+  S.pen.runDur = 1.15;
+  S.pen.celebrating = false;
+  S.pen.dejected = null;
 
   for (const team of S.teams) {
     for (const p of team.players) {
@@ -1311,6 +1456,11 @@ function setupPenaltyKick() {
       p.saveReach = 0.95;
       p.showMarker = false;
       p.celebrateT = 0;
+      p.celebrateFlipStarted = false;
+      p.flipT = 0;
+      p.flipAngle = 0;
+      p.flipLift = 0;
+      p.gkReady = false;
       p.stunT = 0;
       p.slideT = 0;
       p.diveT = 0;
@@ -1321,10 +1471,16 @@ function setupPenaltyKick() {
 
   const takerTeam = turn === 0 ? 0 : 1;
   const keeperTeam = turn === 0 ? 1 : 0;
-  const taker = S.teams[takerTeam].players[9] || S.teams[takerTeam].players[10];
+  const order = S.pen.takerOrder;
+  const takerIdx = order[S.pen.kicks[takerTeam] % order.length];
+  let taker = S.teams[takerTeam].players[takerIdx];
+  if (!taker || taker.isGK) taker = S.teams[takerTeam].players[9] || S.teams[takerTeam].players[10];
   const keeper = S.teams[keeperTeam].players[0];
+  const takerNumber = taker.index + 1;
 
-  taker.reset(40.2, 0, 0);
+  // Start well behind the ball so the taker has room for a stuttering,
+  // Neymar-style run-up before contact.
+  taker.reset(38.2, 0, 0);
   keeper.reset(51.7, 0, Math.PI);
   taker.root.visible = true;
   taker.shadow.visible = true;
@@ -1333,6 +1489,7 @@ function setupPenaltyKick() {
   keeper.saveReach = 1.35;
   keeper.kickCd = 0;
   keeper.tackleCd = 0;
+  keeper.gkReady = true;
   taker.kickCd = 0;
 
   S.pen.taker = taker;
@@ -1354,7 +1511,7 @@ function setupPenaltyKick() {
   hud.setPenaltyButtons(turn === 1);
   hideAimVisuals();
   hud.message(
-    turn === 0 ? 'YOUR PENALTY' : 'AI PENALTY',
+    turn === 0 ? `PENALTY · #${takerNumber}` : `AI PENALTY · #${takerNumber}`,
     turn === 0 ? 'AIM AND SHOOT' : 'MOVE THE KEEPER - DIVE',
     ''
   );
@@ -1365,14 +1522,22 @@ function updatePenalty(dt) {
   const pen = S.pen;
   if (!pen.taker || !pen.keeper) return;
 
-  if (pen.phase === 'save' || pen.phase === 'shot') {
-    if (pen.turn === 1) updateUserKeeper();
+  // Before contact both keepers stay active: the AI keeper shuffles on his
+  // line, and your keeper can already move/dive when the AI is taking.
+  if (pen.turn === 0 && (pen.phase === 'aim' || pen.phase === 'runup')) {
+    updateAiKeeperShuffle(dt);
+  }
+  if (pen.turn === 1 &&
+      (pen.phase === 'save' || pen.phase === 'runup' || pen.phase === 'shot')) {
+    updateUserKeeper();
   }
 
   if (pen.phase === 'save') {
     pen.aiTimer -= dt;
-    if (pen.aiTimer <= 0) aiPenaltyShot();
+    if (pen.aiTimer <= 0) startPenaltyRunup({ isUser: false });
   }
+
+  if (pen.phase === 'runup') updatePenaltyRunup(dt);
 
   if (pen.phase === 'shot') {
     pen.shotTimer -= dt;
@@ -1390,6 +1555,101 @@ function updatePenalty(dt) {
   ball.update(dt, [pen.taker, pen.keeper], ballEvents);
   updateCamera(dt);
   updateAim();
+}
+
+function updateAiKeeperShuffle(dt) {
+  const pen = S.pen;
+  const k = pen.keeper;
+  pen.gkDanceT += dt;
+  const t = pen.gkDanceT;
+  // Side-to-side shuffle with a quick arm-feint rhythm, held on the line.
+  const z = Math.sin(t * 2.3) * 1.9 + Math.sin(t * 5.1) * 0.28;
+  k.setTarget(51.7, clamp(z, -3.0, 3.0));
+  k.gkReady = true;
+}
+
+function startPenaltyRunup(pending) {
+  const pen = S.pen;
+  pen.phase = 'runup';
+  pen.pending = pending;
+  pen.runT = 0;
+  pen.runStartX = pen.taker.pos.x;
+  pen.runStartZ = pen.taker.pos.z;
+  // Keep the keeper controls live during an AI run-up; only lock input
+  // when the user is the taker.
+  if (pen.turn === 0) input.setEnabled(false);
+  hud.setPenaltyButtons(pen.turn === 1);
+  hideAimVisuals();
+}
+
+// A stuttering run-up: quick start, a hesitation hop, then the strike step.
+function updatePenaltyRunup(dt) {
+  const pen = S.pen;
+  pen.runT += dt;
+  const t = clamp(pen.runT / pen.runDur, 0, 1);
+  const taker = pen.taker;
+  const startX = pen.runStartX;
+  const endX = 40.95;
+  let x;
+  if (t < 0.36) {
+    x = startX + 1.65 * smoothstep(t / 0.36);
+  } else if (t < 0.60) {
+    const q = (t - 0.36) / 0.24;
+    x = startX + 1.65 + Math.sin(q * Math.PI) * 0.1;
+  } else {
+    const q = smoothstep((t - 0.60) / 0.40);
+    x = startX + 1.75 + (endX - (startX + 1.75)) * q;
+  }
+  taker.setTarget(x, 0);
+  taker.move(dt, 1);
+  if (t >= 1) executePenaltyKick();
+}
+
+function executePenaltyKick() {
+  const pen = S.pen;
+  const t = pen.taker;
+  const pending = pen.pending;
+  let tz;
+  let ty;
+  let speed;
+
+  if (pending && pending.isUser) {
+    tz = pending.tz;
+    ty = pending.ty;
+    speed = pending.speed;
+  } else {
+    // The AI picks its spot at the moment of contact, after the run-up.
+    tz = rand(-3.1, 3.1);
+    if (S.diffKey === 'hard' && Math.abs(tz - pen.keeper.pos.z) < 1.2) {
+      tz = pen.keeper.pos.z > 0 ? -3.0 : 3.0;
+    }
+    ty = rand(0.55, 1.95);
+    speed = 26 + Math.random() * 6;
+  }
+
+  const dx = PITCH.HL - ball.pos.x;
+  const dz = tz - ball.pos.z;
+  const dist = Math.hypot(dx, dz) || 1;
+  const time = Math.max(0.08, dist / speed);
+  let loft = (ty - ball.pos.y + 0.5 * MATCH.gravity * time * time) / time;
+  loft = clamp(loft, 0.2, 8);
+  t.faceKick(dx, dz);
+  ball.kick(dx, dz, speed, loft, (Math.random() - 0.5) * 0.12, t);
+  t.kick(1);
+  pen.phase = 'shot';
+  pen.shotTimer = 3.2;
+  pen.pending = null;
+  pen.keeper.gkReady = false;
+  hideAimVisuals();
+
+  if (pen.turn === 0) {
+    // AI keeper reads the strike and dives.
+    penaltyKeeperDive(pen.keeper, ball, S.diff);
+    input.setEnabled(false);
+    hud.setPenaltyButtons(false);
+  } else {
+    hud.setPenaltyButtons(true);
+  }
 }
 
 function updateUserKeeper() {
@@ -1410,7 +1670,7 @@ function updateUserKeeper() {
 function penaltyGkMove(dir) {
   const pen = S.pen;
   if (S.mode !== 'penalty' || !pen.keeper) return;
-  if (pen.turn !== 1 || (pen.phase !== 'save' && pen.phase !== 'shot')) return;
+  if (pen.turn !== 1 || (pen.phase !== 'save' && pen.phase !== 'runup' && pen.phase !== 'shot')) return;
   pen.gkDir = dir;
   pen.keeper.setTarget(51.7, clamp(pen.keeper.pos.z + dir * 2.6, -3.2, 3.2));
 }
@@ -1418,7 +1678,7 @@ function penaltyGkMove(dir) {
 function penaltyDive(a) {
   const pen = S.pen;
   if (S.mode !== 'penalty' || !pen.keeper) return;
-  if (pen.turn !== 1 || (pen.phase !== 'save' && pen.phase !== 'shot')) return;
+  if (pen.turn !== 1 || (pen.phase !== 'save' && pen.phase !== 'runup' && pen.phase !== 'shot')) return;
   const k = pen.keeper;
   let dir = 0;
   if (a && Number.isFinite(a.z)) dir = Math.sign(a.z - k.pos.z) || 0;
@@ -1432,7 +1692,7 @@ function penaltyDive(a) {
 function penaltyTap(p) {
   const pen = S.pen;
   if (S.mode !== 'penalty' || !pen.keeper) return;
-  if (pen.turn !== 1 || (pen.phase !== 'save' && pen.phase !== 'shot')) return;
+  if (pen.turn !== 1 || (pen.phase !== 'save' && pen.phase !== 'runup' && pen.phase !== 'shot')) return;
   const dz = clamp(p.z - pen.keeper.pos.z, -3, 3);
   if (Math.abs(dz) > 0.4) {
     pen.gkDir = Math.sign(dz);
@@ -1449,22 +1709,10 @@ function penaltyUserShoot(a) {
     : null;
   const tz = gp ? clamp(gp.z, -3.5, 3.5) : clamp(a.z, -3.5, 3.5);
   const ty = gp ? clamp(gp.y, 0.12, 2.35) : 0.6;
-  const dx = PITCH.HL - ball.pos.x;
-  const dz = tz - ball.pos.z;
-  const dist = Math.hypot(dx, dz) || 1;
   const speed = 27 + a.power * 6;
-  const time = Math.max(0.08, dist / speed);
-  let loft = (ty - ball.pos.y + 0.5 * MATCH.gravity * time * time) / time;
-  loft = clamp(loft, 0.2, 8);
-  t.faceKick(dx, dz);
-  ball.kick(dx, dz, speed, loft, (Math.random() - 0.5) * 0.12, t);
-  t.kick(1);
-  pen.phase = 'shot';
-  pen.shotTimer = 3.2;
-  input.setEnabled(false);
-  hud.setPenaltyButtons(false);
-  hideAimVisuals();
-  penaltyKeeperDive(pen.keeper, ball, S.diff);
+  // Don't strike it instantly: the taker starts his stuttering run-up and
+  // the ball leaves his foot at the end of it.
+  startPenaltyRunup({ isUser: true, tz, ty, speed });
 }
 
 function penaltyKeeperDive(keeper, shotBall, diff) {
@@ -1480,42 +1728,32 @@ function penaltyKeeperDive(keeper, shotBall, diff) {
   keeper.setTarget(51.7, clamp(zPred, -3.2, 3.2));
 }
 
-function aiPenaltyShot() {
-  const pen = S.pen;
-  if (S.mode !== 'penalty' || pen.turn !== 1 || pen.phase !== 'save') return;
-  const t = pen.taker;
-  const k = pen.keeper;
-  let aimZ = rand(-3.1, 3.1);
-  if (S.diffKey === 'hard' && Math.abs(aimZ - k.pos.z) < 1.2) {
-    aimZ = k.pos.z > 0 ? -3.0 : 3.0;
-  }
-  const dx = PITCH.HL - ball.pos.x;
-  const dz = aimZ - ball.pos.z;
-  t.faceKick(dx, dz);
-  const power = 26 + Math.random() * 6;
-  const loft = 1.0 + Math.random() * 1.2;
-  ball.kick(dx, dz, power, loft, (Math.random() - 0.5) * 0.15, t);
-  t.kick(1);
-  pen.phase = 'shot';
-  pen.shotTimer = 3.2;
-  pen.aiTimer = 0;
-  hud.setPenaltyButtons(true);
-}
-
 function penaltyGoal() {
   const pen = S.pen;
   if (S.mode !== 'penalty' || pen.phase !== 'shot') return;
   pen.score[pen.turn]++;
   pen.kicks[pen.turn]++;
   pen.phase = 'result';
-  pen.timer = 2.0;
+  pen.celebrating = true;
+  pen.dejected = null;
+  // Leave enough time for the corner sprint and the somersault.
+  pen.timer = 4.1;
   hud.setScore(pen.score[0], pen.score[1]);
   hud.message('GOAL!', pen.turn === 0 ? 'YOU SCORE' : 'AI SCORES', 'goal');
   audio.goal();
   input.setEnabled(false);
   hud.setPenaltyButtons(false);
   hideAimVisuals();
-  if (pen.taker) pen.taker.celebrate();
+  if (pen.taker) {
+    pen.taker.celebrate(4.0);
+    // Both teams shoot at the same +X goal in a shootout, so send the
+    // taker to a corner at that end regardless of which team he plays for.
+    const side = Math.abs(pen.taker.pos.z) < 2
+      ? (Math.random() < 0.5 ? -1 : 1)
+      : Math.sign(pen.taker.pos.z);
+    pen.taker.celebrateX = PITCH.HL - 3;
+    pen.taker.celebrateZ = side * (PITCH.HW - 3);
+  }
 }
 
 function penaltySave() {
@@ -1524,12 +1762,15 @@ function penaltySave() {
   pen.kicks[pen.turn]++;
   pen.saves[1 - pen.turn]++;
   pen.phase = 'result';
-  pen.timer = 2.0;
+  pen.celebrating = false;
+  pen.dejected = pen.taker;
+  pen.timer = 2.7;
   hud.message('SAVED!', pen.turn === 0 ? 'AI KEEPER SAVES' : 'YOU SAVE', '');
   audio.save();
   input.setEnabled(false);
   hud.setPenaltyButtons(false);
   hideAimVisuals();
+  if (pen.taker) pen.taker.dejected(2.4);
 }
 
 function penaltyMiss() {
@@ -1537,12 +1778,15 @@ function penaltyMiss() {
   if (S.mode !== 'penalty' || pen.phase !== 'shot') return;
   pen.kicks[pen.turn]++;
   pen.phase = 'result';
-  pen.timer = 2.0;
+  pen.celebrating = false;
+  pen.dejected = pen.taker;
+  pen.timer = 2.7;
   hud.message('MISSED!', pen.turn === 0 ? 'WIDE' : 'AI MISSES', '');
   audio.whistle(false);
   input.setEnabled(false);
   hud.setPenaltyButtons(false);
   hideAimVisuals();
+  if (pen.taker) pen.taker.dejected(2.4);
 }
 
 function nextPenaltyKick() {
@@ -1610,19 +1854,27 @@ function updatePossession() {
   if (ball.owner || ball.pos.y > 1.75) return;
   const sp = ball.speed();
   let best = null;
-  let bd = Infinity;
+  let bestScore = Infinity;
 
   for (const team of S.teams) {
+    // Your team gets a longer reach and can trap faster-moving balls. This
+    // is what makes loose balls and tackle rebounds fall to your players,
+    // scaled by difficulty (biggest advantage on EASY).
+    const bias = team.index === 0
+      ? (S.diff.userPickup || 1)
+      : (S.diff.oppPickup || 1);
     for (const p of team.players) {
+      // A player who was just knocked off balance cannot instantly
+      // re-trap the ball; that keeps tackles and 50/50s meaningful.
+      if (p.stunT > 0) continue;
       const d = dist2D(p.pos.x, p.pos.z, ball.pos.x, ball.pos.z);
-      const reach = p.isGK ? 1.45 : 1.05;
-      if (d < reach && d < bd) {
-        if (p.isGK) {
-          if (sp < 14) { bd = d; best = p; }
-        } else if (sp < 9.5 || (ball.passTarget === p && sp < 24)) {
-          bd = d;
-          best = p;
-        }
+      const reach = (p.isGK ? 1.45 : 1.05) * bias;
+      if (d >= reach) continue;
+      const catchSpeed = (p.isGK ? 14 : 9.5) * bias;
+      if (sp < catchSpeed || (ball.passTarget === p && sp < 24)) {
+        // Closest relative to their reach wins; ties favour your team.
+        const score = d / reach;
+        if (score < bestScore) { bestScore = score; best = p; }
       }
     }
   }
@@ -1661,6 +1913,30 @@ const ballEvents = {
   },
 };
 
+// After your team scores, outfield players near the attacking corner race
+// there and somersault together.  The opposition never celebrates this way.
+function celebrateTeam(team, goalZ, scorer) {
+  if (!team || team.index !== 0) return;
+  const side = Math.abs(goalZ) < 1.5 ? (Math.random() < 0.5 ? -1 : 1) : Math.sign(goalZ);
+  const cornerX = PITCH.HL - 3.0;
+  const cornerZ = side * (PITCH.HW - 3.0);
+  let slot = 0;
+  for (const p of team.players) {
+    if (p.isGK) continue;
+    const dCorner = dist2D(p.pos.x, p.pos.z, cornerX, cornerZ);
+    // The scorer always joins; teammates only from the attacking half.
+    if (p !== scorer && dCorner > 26) continue;
+    const col = slot % 3;
+    const row = Math.floor(slot / 3);
+    const tx = clamp(cornerX - col * 2.3, -PITCH.HL + 2, PITCH.HL - 2);
+    const tz = clamp(cornerZ - side * row * 2.7, -PITCH.HW + 2, PITCH.HW - 2);
+    p.celebrate(4.4, tx, tz);
+    // Let each player run for as long as his distance needs, then flip.
+    p.celebrateRun = clamp(dist2D(p.pos.x, p.pos.z, tx, tz) / (p.maxSpeed * 1.15), 1.1, 3.0);
+    slot++;
+  }
+}
+
 function onGoal(teamIndex) {
   if (S.mode !== 'play') return;
   possessionRing.visible = false;
@@ -1681,7 +1957,8 @@ function onGoal(teamIndex) {
     const d = dist2D(p.pos.x, p.pos.z, ball.pos.x, ball.pos.z);
     if (d < sd) { sd = d; scorer = p; }
   }
-  if (scorer) scorer.celebrate();
+  // Only the user's team runs to the corner and somersaults.
+  if (teamIndex === 0) celebrateTeam(team, ball.pos.z, scorer);
   S.scorer = scorer;
 
   hud.setScore(S.score[0], S.score[1]);
@@ -1887,13 +2164,40 @@ function updateAim() {
 function updateCamera(dt) {
   if (window.__footballFreezeCam) return;
 
+  // Penalty scored: follow the taker as he sprints to the corner and flips.
+  if (S.mode === 'penalty' && S.pen.celebrating && S.pen.taker) {
+    const tp = S.pen.taker.pos;
+    const dx = S.pen.taker.celebrateX - tp.x;
+    const dz = S.pen.taker.celebrateZ - tp.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const k = 1 - Math.exp(-3.4 * dt);
+    camera.position.lerp(new THREE.Vector3(
+      tp.x - (dx / len) * 7.5,
+      4.6,
+      tp.z - (dz / len) * 7.5
+    ), k);
+    camLook.lerp(new THREE.Vector3(tp.x, 1.15, tp.z), k);
+    camera.lookAt(camLook);
+    return;
+  }
+
+  // Penalty missed/saved: focus on the taker kneeling in disappointment.
+  if (S.mode === 'penalty' && S.pen.phase === 'result' && S.pen.dejected) {
+    const tp = S.pen.dejected.pos;
+    const k = 1 - Math.exp(-3.2 * dt);
+    camera.position.lerp(new THREE.Vector3(tp.x + 4.6, 2.0, tp.z + 3.8), k);
+    camLook.lerp(new THREE.Vector3(tp.x, 0.82, tp.z), k);
+    camera.lookAt(camLook);
+    return;
+  }
+
   if (S.mode === 'penalty') {
     const turn = S.pen.turn;
     const pos = turn === 0
-      ? new THREE.Vector3(35.6, 2.9, 0.6)
+      ? new THREE.Vector3(33.5, 2.9, 1.1)
       : new THREE.Vector3(51.5, 4.8, 10.5);
     const look = turn === 0
-      ? new THREE.Vector3(49.5, 1.1, 0)
+      ? new THREE.Vector3(49.2, 1.2, 0)
       : new THREE.Vector3(46.0, 1.0, 0);
     const k = 1 - Math.exp(-3.5 * dt);
     camera.position.lerp(pos, k);
@@ -1914,6 +2218,20 @@ function updateCamera(dt) {
     return;
   }
 
+  // A goal celebration in MATCH: track the scorer running to the corner.
+  if (S.mode === 'goal' && S.scorer && S.scorer.celebrateT > 0) {
+    const sp = S.scorer.pos;
+    const side = Math.sign(ball.pos.x) || 1;
+    const zSide = Math.sign(S.scorer.celebrateZ - sp.z) || 1;
+    const k = 1 - Math.exp(-2.8 * dt);
+    camera.position.lerp(new THREE.Vector3(
+      sp.x - side * 9.0, 5.0, sp.z + zSide * 6.0
+    ), k);
+    camLook.lerp(new THREE.Vector3(sp.x, 1.2, sp.z), k);
+    camera.lookAt(camLook);
+    return;
+  }
+
   if (S.mode === 'goal') {
     const b = ball.pos;
     const side = Math.sign(b.x) || 1;
@@ -1921,6 +2239,20 @@ function updateCamera(dt) {
     if (S.scorer) focus.lerp(S.scorer.pos, 0.3);
     camera.position.lerp(new THREE.Vector3(focus.x - side * 9.5, 5.2, focus.z + 5.5), 1 - Math.exp(-2.2 * dt));
     camLook.lerp(new THREE.Vector3(focus.x * 0.35 + side * PITCH.HL * 0.65, 1.3, focus.z * 0.7), 1 - Math.exp(-3 * dt));
+    camera.lookAt(camLook);
+    return;
+  }
+
+  // An ATTACK-mode goal: same celebration tracking.
+  if (S.mode === 'play' && S.gameMode === 'attack' &&
+      S.attackPendingType === 'goal' && S.scorer) {
+    const sp = S.scorer.pos;
+    const zSide = Math.sign(S.scorer.celebrateZ - sp.z) || 1;
+    const k = 1 - Math.exp(-2.8 * dt);
+    camera.position.lerp(new THREE.Vector3(
+      sp.x - 9.0, 5.0, sp.z + zSide * 6.0
+    ), k);
+    camLook.lerp(new THREE.Vector3(sp.x, 1.2, sp.z), k);
     camera.lookAt(camLook);
     return;
   }

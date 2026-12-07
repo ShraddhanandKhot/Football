@@ -1,5 +1,9 @@
 import * as THREE from '../vendor/three.module.js';
-import { PITCH, MATCH, clamp, angleLerp } from './config.js?v=31';
+import { PITCH, MATCH, clamp, angleLerp } from './config.js?v=40';
+import { whenCharacterReady, cloneCharacter } from './characters.js?v=40';
+
+// Foot contact in the authored Kick clip (frame 5 at 24 fps).
+const KICK_IMPACT_SECONDS = 5 / 24;
 
 // ---------------------------------------------------------------------------
 // Procedural footballer rig.
@@ -142,6 +146,35 @@ const hash01 = (n) => {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
 };
+
+// The rigged GLB has a baked number plane on the back.  Each clone gets its
+// own canvas so every player wears his real squad number.
+function makeKitNumberTexture(num) {
+  const key = `kitnum|${num}`;
+  if (TEX.has(key)) return TEX.get(key);
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, 128, 128);
+  ctx.font = '900 92px "Arial Black", Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 11;
+  ctx.strokeStyle = 'rgba(6,8,12,.94)';
+  ctx.strokeText(String(num), 64, 67);
+  ctx.fillStyle = '#f7f7f2';
+  ctx.fillText(String(num), 64, 67);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  // The decal plane is read from behind, so mirror the sampling horizontally.
+  t.wrapS = THREE.RepeatWrapping;
+  t.repeat.x = -1;
+  t.offset.x = 1;
+  TEX.set(key, t);
+  return t;
+}
 
 // Human head shell: flattened face plane, brow ridge, eye sockets,
 // cheekbones, tapered jaw and a forward chin. Built by deforming a dense
@@ -490,6 +523,25 @@ export class Player {
     this.kit = opts.kit;
     this.name = opts.name || `#${opts.index}`;
 
+    // Every footballer uses the realistic rigged GLB.  The goalkeeper gets
+    // the keeper build; everyone else shares the outfield build, with an
+    // individual skin tone, hairstyle, hair colour and body scale.
+    this.modelKind = this.isGK ? 'keeper' : 'striker';
+    this.wantsGLB = true;
+    this.glbReady = false;
+    this.glbRoot = null;
+    this.glbPivot = null;
+    this.glbFlip = null;
+    this.mixer = null;
+    this.actions = {};
+    this.currentAction = null;
+    this.kickAction = null;
+    this.diveAction = null;
+    this.dejectedAction = null;
+    this.pendingImpact = null;
+    this.ownedMaterials = [];
+    this.disposed = false;
+
     this.pos = new THREE.Vector3();
     this.vel = new THREE.Vector3();
     this.target = new THREE.Vector3();
@@ -512,6 +564,21 @@ export class Player {
     this.trapT = 0;
     this.celebrateT = 0;
     this.stunT = 0;
+    // Celebration choreography: sprint to the corner, then a somersault.
+    this.celebrateTotal = 0;
+    this.celebrateElapsed = 0;
+    this.celebrateRun = 1.9;
+    this.celebrateFlip = 0.82;
+    this.celebrateFlipStarted = false;
+    this.celebrateX = 0;
+    this.celebrateZ = 0;
+    // Flip (somersault) state. Applied on top of the normal pose.
+    this.flipT = 0;
+    this.flipDur = 0.82;
+    this.flipAngle = 0;
+    this.flipLift = 0;
+    // Goalkeeper ready sway before a penalty.
+    this.gkReady = false;
     this.active = false;
     this.showMarker = true;
     this.time = Math.random() * 10;
@@ -526,12 +593,18 @@ export class Player {
     // Deterministic looks: every player gets a distinct face, hair and build.
     const seed = opts.index * 7 + opts.teamIndex * 13
       + (opts.role ? opts.role.charCodeAt(0) : 0);
-    const skinColor = SKIN[(seed + opts.index) % SKIN.length];
-    const hairColor = HAIR[(opts.index * 3 + opts.teamIndex * 5) % HAIR.length];
+    const skinColor = SKIN[(opts.index * 5 + opts.teamIndex * 3
+      + (opts.role ? opts.role.charCodeAt(0) : 0)) % SKIN.length];
+    const hairColor = HAIR[(opts.index * 3 + opts.teamIndex * 5 + opts.role.length) % HAIR.length];
     const eyeColor = EYE[(seed * 2 + 1) % EYE.length];
     const hairStyle = (opts.index + opts.teamIndex * 2) % HAIR_STYLES;
     const beardSeed = (opts.index * 5 + opts.teamIndex * 3) % 20;
     const beard = beardSeed < 11 ? 0 : beardSeed < 16 ? 1 : 2;
+    // 8 Blender-authored hair meshes ship in each GLB.
+    this.hairVariant = (opts.index * 5 + opts.teamIndex * 3) % 8;
+    this.skinColor = skinColor;
+    this.hairColor = hairColor;
+    this.bodyScale = 0.95 + hash01(seed * 2.3 + 11.7) * 0.09;
     const skinMat = m(skinColor, 0.62);
     const hairMat = m(hairColor, 0.72, 0.05);
     const jerseyMat = new THREE.MeshStandardMaterial({
@@ -720,6 +793,179 @@ export class Player {
     this.root.traverse((o) => { if (o.isMesh) o.castShadow = false; });
     scene.add(this.root);
     this.applyPose();
+
+    if (this.wantsGLB) {
+      whenCharacterReady(this.modelKind, (gltf) => this.attachGLB(gltf));
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Rigged GLB character: clone the shared skeleton, tint the kit for this
+  // club, and build an AnimationMixer for Idle / Run / Kick / Dive.
+  // -------------------------------------------------------------------------
+  attachGLB(gltf) {
+    if (this.disposed || !gltf || this.glbReady) return;
+
+    const model = cloneCharacter(gltf);
+    const matCache = new Map();
+    const shirtNumber = this.isGK ? 1 : this.index + 1;
+    const numberTex = makeKitNumberTexture(shirtNumber);
+    const tint = (mat) => {
+      if (!mat) return mat;
+      if (matCache.has(mat)) return matCache.get(mat);
+      const c = mat.clone();
+      const name = c.name || '';
+      let color = null;
+      if (name === 'kit_jersey') color = this.isGK ? this.kit.gk : this.kit.primary;
+      else if (name === 'kit_shorts') color = this.isGK ? 0x14181c : this.kit.shorts;
+      else if (name === 'kit_socks') color = this.isGK ? this.kit.gk : this.kit.socks;
+      else if (name === 'kit_trim') color = this.isGK ? 0xffffff : this.kit.accent;
+      else if (name === 'skin') color = this.skinColor;
+      else if (name === 'hair') color = this.hairColor;
+      else if (name.startsWith('kit_number')) {
+        c.map = numberTex;
+        c.color.setHex(0xffffff);
+        c.transparent = true;
+        c.alphaTest = 0.02;
+        c.depthWrite = false;
+        c.side = THREE.DoubleSide;
+      }
+      if (color !== null) c.color.setHex(color);
+      c.needsUpdate = true;
+      this.ownedMaterials.push(c);
+      matCache.set(mat, c);
+      return c;
+    };
+
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      o.castShadow = false;
+      o.receiveShadow = false;
+      // The bind pose lives in an offset rig space; never cull on it.
+      o.frustumCulled = false;
+      if (Array.isArray(o.material)) o.material = o.material.map(tint);
+      else o.material = tint(o.material);
+    });
+
+    // One hair style per player.  The GLB ships all eight; hide the rest.
+    const hairNodes = [];
+    model.traverse((o) => {
+      const mm = (o.name || '').match(/^hair_(\d+)$/);
+      if (mm) hairNodes.push({ o, i: Number(mm[1]) });
+    });
+    const hairVariants = hairNodes.map((h) => h.i);
+    let hairIdx = this.hairVariant;
+    if (!hairVariants.includes(hairIdx)) hairIdx = hairVariants[0] ?? 0;
+    this.hairVariant = hairIdx;
+    for (const h of hairNodes) h.o.visible = h.i === hairIdx;
+
+    this.glbPivot = new THREE.Group();
+    // The GLB faces +Z; the game rig faces +X.
+    this.glbPivot.rotation.y = Math.PI / 2;
+    this.glbPivot.scale.setScalar(this.bodyScale);
+    // Hips-height flip pivot: the somersault rotates the whole body instead
+    // of dragging it through the ground.
+    this.glbFlip = new THREE.Group();
+    this.glbFlip.position.y = 0.93;
+    model.position.y -= 0.93;
+    this.glbFlip.add(model);
+    this.glbPivot.add(this.glbFlip);
+    this.root.add(this.glbPivot);
+    this.glbRoot = model;
+    this.root.scale.setScalar(1.0);
+    this.body.visible = false;
+    // Drop the procedural fallback out of the scene graph; the skinned GLB
+    // is now the only visible body and the fallback no longer needs matrices.
+    this.root.remove(this.body);
+
+    this.mixer = new THREE.AnimationMixer(model);
+    for (const clip of gltf.animations) {
+      this.actions[clip.name] = this.mixer.clipAction(clip);
+    }
+    this.mixer.addEventListener('finished', (e) => {
+      if (e.action === this.kickAction) {
+        if (this.pendingImpact && !this.pendingImpact.fired) this.fireImpact();
+        this.kickAction = null;
+        this.playLocomotion(Math.hypot(this.vel.x, this.vel.z) > 0.35 ? 'Run' : 'Idle', 0.2);
+      } else if (e.action === this.diveAction) {
+        this.diveAction = null;
+        this.playLocomotion(Math.hypot(this.vel.x, this.vel.z) > 0.35 ? 'Run' : 'Idle', 0.25);
+      }
+    });
+
+    const idle = this.actions.Idle;
+    if (idle) {
+      idle.reset().setLoop(THREE.LoopRepeat, Infinity).play();
+      this.currentAction = idle;
+    }
+    // The Idle clip carries the root offset that puts the feet on the floor.
+    this.mixer.update(0);
+    model.updateMatrixWorld(true);
+    this.glbReady = true;
+  }
+
+  playLocomotion(name, fade = 0.22) {
+    const next = this.actions[name];
+    if (!next || this.currentAction === next) return;
+    next.reset();
+    next.setLoop(THREE.LoopRepeat, Infinity);
+    next.clampWhenFinished = false;
+    next.enabled = true;
+    next.setEffectiveTimeScale(1);
+    next.setEffectiveWeight(1);
+    next.play();
+    const prev = this.currentAction;
+    if (prev && prev !== next) prev.crossFadeTo(next, fade, false);
+    this.currentAction = next;
+  }
+
+  playOneShot(name, fade = 0.12) {
+    const a = this.actions[name];
+    if (!a) return null;
+    a.reset();
+    a.setLoop(THREE.LoopOnce, 1);
+    a.clampWhenFinished = true;
+    a.enabled = true;
+    a.setEffectiveTimeScale(1);
+    a.setEffectiveWeight(1);
+    a.play();
+    const prev = this.currentAction;
+    if (prev && prev !== a) prev.crossFadeTo(a, fade, false);
+    this.currentAction = a;
+    return a;
+  }
+
+  fireImpact() {
+    const pending = this.pendingImpact;
+    if (!pending || pending.fired) return;
+    pending.fired = true;
+    this.pendingImpact = null;
+    try {
+      pending.cb();
+    } catch (err) {
+      console.error('[player] kick impact callback failed', err);
+    }
+  }
+
+  updateGLBAnimation(dt, speed = 0) {
+    if (!this.glbReady || !this.mixer) return;
+
+    if (!this.kickAction && !this.diveAction && !this.dejectedAction) {
+      this.playLocomotion(speed > 0.35 ? 'Run' : 'Idle', 0.18);
+    }
+    const run = this.actions.Run;
+    if (run) run.setEffectiveTimeScale(clamp(speed / 5.4, 0.72, 1.45));
+    const idle = this.actions.Idle;
+    if (idle && this.currentAction === idle) {
+      idle.setEffectiveTimeScale(this.isGK ? 0.9 : 1.0);
+    }
+
+    this.mixer.update(dt);
+
+    // Launch the ball on the frame the striking foot reaches the ball.
+    if (this.pendingImpact && !this.pendingImpact.fired && this.kickAction) {
+      if (this.kickAction.time >= this.pendingImpact.time) this.fireImpact();
+    }
   }
 
   reset(x, z, facing = this.isHome ? 0 : Math.PI) {
@@ -735,6 +981,17 @@ export class Player {
     this.diveT = 0;
     this.trapT = 0;
     this.celebrateT = 0;
+    this.celebrateTotal = 0;
+    this.celebrateElapsed = 0;
+    this.celebrateFlipStarted = false;
+    this.flipT = 0;
+    this.flipAngle = 0;
+    this.flipLift = 0;
+    if (this.glbFlip) {
+      this.glbFlip.position.y = 0.93;
+      this.glbFlip.rotation.x = 0;
+    }
+    this.gkReady = false;
     this.stunT = 0;
     this.phase = 0;
     this.angVel = 0;
@@ -750,6 +1007,20 @@ export class Player {
     this.root.rotation.y = facing;
     this.shadow.position.set(x, 0.02, z);
     this.indicator.position.set(x, 0.045, z);
+
+    this.pendingImpact = null;
+    this.kickAction = null;
+    this.diveAction = null;
+    this.dejectedAction = null;
+    if (this.mixer) {
+      this.mixer.stopAllAction();
+      const idle = this.actions.Idle;
+      if (idle) {
+        idle.reset().setLoop(THREE.LoopRepeat, Infinity).play();
+        this.currentAction = idle;
+        this.mixer.update(0);
+      }
+    }
     this.applyPose();
   }
 
@@ -808,7 +1079,9 @@ export class Player {
     this.clampToPitch();
 
     const sp = Math.hypot(this.vel.x, this.vel.z);
-    if (sp > 0.35) this.targetFacing = Math.atan2(-this.vel.z, this.vel.x);
+    // Goalkeepers keep facing the pitch while shuffling; their AI sets the
+    // facing explicitly so they never turn their back on play.
+    if (sp > 0.35 && !this.isGK) this.targetFacing = Math.atan2(-this.vel.z, this.vel.x);
     if (sp < 0.04 && d < 0.4) this.vel.set(0, 0, 0);
   }
 
@@ -833,6 +1106,19 @@ export class Player {
     this.trapT = Math.max(0, this.trapT - dt);
     this.celebrateT = Math.max(0, this.celebrateT - dt);
     this.stunT = Math.max(0, this.stunT - dt);
+
+    // Somersault: a full forward rotation plus an airborne arc.
+    this.flipT = Math.max(0, this.flipT - dt);
+    if (this.flipT > 0) {
+      const fp = clamp(1 - this.flipT / this.flipDur, 0, 1);
+      const fe = fp < 0.5 ? 2 * fp * fp : 1 - Math.pow(-2 * fp + 2, 2) / 2;
+      this.flipAngle = Math.PI * 2 * fe;
+      this.flipLift = Math.sin(Math.PI * fp) * 0.92;
+    } else {
+      this.flipAngle = 0;
+      this.flipLift = 0;
+    }
+    if (this.celebrateT > 0) this.updateCelebration(dt);
 
     // Smooth facing + angular velocity for banking into turns.
     const nf = angleLerp(this.facing, this.targetFacing, 1 - Math.exp(-12 * dt));
@@ -890,6 +1176,26 @@ export class Player {
       t.elbowL = 0.45;
       t.elbowR = 0.45;
       t.headX = -0.1;
+    } else if (this.flipT > 0) {
+      // Tucked somersault pose. The rotation itself is applied in applyPose.
+      fast = true;
+      const fp = clamp(1 - this.flipT / this.flipDur, 0, 1);
+      const tuck = Math.sin(Math.PI * Math.min(1, fp * 1.08));
+      t.bodyLean = 0;
+      t.bob = -0.03 * tuck;
+      t.hipL = 1.45 * tuck;
+      t.hipR = 1.45 * tuck;
+      t.kneeL = -2.15 * tuck;
+      t.kneeR = -2.15 * tuck;
+      t.ankleL = 0.45 * tuck;
+      t.ankleR = 0.45 * tuck;
+      t.shoulderL = 1.15 * tuck;
+      t.shoulderR = 1.15 * tuck;
+      t.outL = -0.85 * tuck;
+      t.outR = 0.85 * tuck;
+      t.elbowL = 1.55 * tuck;
+      t.elbowR = 1.55 * tuck;
+      t.headX = 0.5 * tuck;
     } else if (this.stunT > 0) {
       const s = Math.sin((0.45 - this.stunT) / 0.45 * Math.PI);
       t.bodyLean = -0.16 * s;
@@ -906,7 +1212,7 @@ export class Player {
       t.kneeL = -0.42 * s;
       t.kneeR = -0.42 * s;
       t.headX = 0.12 * s;
-    } else if (this.celebrateT > 0) {
+    } else if (this.celebrateT > 0 && this.celebrateFlipStarted) {
       const s = Math.sin(this.celebrateT * 9) * 0.5 + 0.5;
       t.bodyLean = 0.02;
       t.bob = 0.07 + s * 0.13;
@@ -974,6 +1280,28 @@ export class Player {
       t.elbowL = 0.4;
       t.elbowR = 0.4;
       t.headX = 0.14 * s;
+    } else if (this.isGK && this.gkReady) {
+      // Penalty pre-kick: crouched, shuffling, arms moving to distract
+      // the taker. This overrides the running pose while he slides.
+      const sway = Math.sin(this.time * 2.6);
+      const wave = Math.sin(this.time * 6.1 + 0.6);
+      t.bodyLean = 0.2;
+      t.bob = -0.05 + Math.abs(sway) * 0.022;
+      t.bodyBank = this.bank * 0.4 + sway * 0.07;
+      t.hipL = 0.26 + sway * 0.14;
+      t.hipR = 0.26 - sway * 0.14;
+      t.kneeL = -0.52;
+      t.kneeR = -0.52;
+      t.ankleL = 0.26;
+      t.ankleR = 0.26;
+      t.shoulderL = 0.75 + wave * 0.2;
+      t.shoulderR = 0.75 - wave * 0.2;
+      t.outL = -0.78 - wave * 0.24;
+      t.outR = 0.78 + wave * 0.24;
+      t.elbowL = 0.76 + sway * 0.1;
+      t.elbowR = 0.76 - sway * 0.1;
+      t.headX = -0.1;
+      t.headY = sway * 0.08;
     } else if (this.isGK && speed < 0.4) {
       // Goalkeeper ready crouch.
       t.bodyLean = 0.17;
@@ -1036,13 +1364,23 @@ export class Player {
       t.headX = 0;
     }
 
-    // Blend toward the target pose.
-    const k = fast ? 24 : 14;
-    const a = 1 - Math.exp(-k * dt);
-    for (const key in t) {
-      this.cur[key] += (t[key] - this.cur[key]) * a;
+    if (this.glbReady) {
+      this.updateGLBAnimation(dt, speed);
+      // The somersault rotates the visible GLB body around the hips.
+      if (this.glbFlip) {
+        this.glbFlip.position.y = 0.93 + this.flipLift;
+        this.glbFlip.rotation.x = this.flipAngle;
+      }
+    } else {
+      // Blend toward the target pose.
+      const k = fast ? 24 : 14;
+      const a = 1 - Math.exp(-k * dt);
+      for (const key in t) {
+        this.cur[key] += (t[key] - this.cur[key]) * a;
+      }
+      this.applyPose();
     }
-    this.applyPose();
+    this.updateShadow();
 
     this.root.position.set(this.pos.x, 0, this.pos.z);
     this.root.rotation.y = this.facing;
@@ -1063,9 +1401,9 @@ export class Player {
 
   applyPose() {
     const p = this.cur;
-    this.body.position.y = 0.93 + p.bob;
+    this.body.position.y = 0.93 + p.bob + this.flipLift;
     this.body.rotation.x = p.bodyBank;
-    this.body.rotation.z = -p.bodyLean;
+    this.body.rotation.z = -p.bodyLean - this.flipAngle;
     this.torso.rotation.y = p.twist;
     this.head.rotation.y = p.headY;
     this.head.rotation.x = p.headX;
@@ -1085,6 +1423,18 @@ export class Player {
     this.elbowR.rotation.z = p.elbowR;
   }
 
+  updateShadow() {
+    if (!this.shadow) return;
+    if (this.flipLift > 0.01) {
+      const s = clamp(1 - this.flipLift * 0.42, 0.5, 1);
+      this.shadow.scale.set(s, s, 1);
+      this.shadow.material.opacity = 0.22 * (1 - Math.min(0.72, this.flipLift * 0.65));
+    } else {
+      this.shadow.scale.set(1, 1, 1);
+      this.shadow.material.opacity = 0.22;
+    }
+  }
+
   faceKick(dx, dz) {
     if (Math.hypot(dx, dz) < 0.001) return;
     this.targetFacing = Math.atan2(-dz, dx);
@@ -1092,9 +1442,21 @@ export class Player {
     this.root.rotation.y = this.facing;
   }
 
-  kick(power = 1) {
+  kick(power = 1, onImpact = null) {
     this.kickT = 0.34;
     this.kickPower = clamp(power, 0.3, 1.15);
+
+    if (this.glbReady && this.actions.Kick) {
+      this.diveAction = null;
+      this.kickAction = this.playOneShot('Kick', 0.1);
+      this.pendingImpact = onImpact
+        ? { time: KICK_IMPACT_SECONDS, cb: onImpact, fired: false }
+        : null;
+      return;
+    }
+
+    // Procedural fallback: launch on the same tick as before.
+    if (onImpact) onImpact();
   }
 
   trap() {
@@ -1118,10 +1480,91 @@ export class Player {
     this.diveDir = dir >= 0 ? 1 : -1;
     this.diveVZ = this.diveDir * 5.4;
     this.diveT = 0.85;
+
+    if (this.glbReady) {
+      this.kickAction = null;
+      this.pendingImpact = null;
+      // The clip tilts the body to its local right.  Pick the mirrored clip
+      // when the keeper is facing the other way.
+      const localRightSign = Math.cos(this.facing) >= 0 ? 1 : -1;
+      const rightDive = this.diveDir * localRightSign > 0;
+      this.diveAction = this.playOneShot(rightDive ? 'Dive' : 'DiveLeft', 0.08);
+    }
   }
 
-  celebrate() {
-    this.celebrateT = 2.6;
+  celebrate(duration = 4.0, targetX = null, targetZ = null) {
+    this.celebrateT = duration;
+    this.celebrateTotal = duration;
+    this.celebrateElapsed = 0;
+    this.celebrateRun = Math.min(2.0, duration * 0.5);
+    this.celebrateFlip = 0.82;
+    this.celebrateFlipStarted = false;
+    this.flipT = 0;
+    this.flipAngle = 0;
+    this.flipLift = 0;
+    // Sprint toward the attacking corner nearest this player, unless an
+    // explicit corner slot was supplied by the team celebration.
+    if (targetX !== null && targetZ !== null) {
+      this.celebrateX = targetX;
+      this.celebrateZ = targetZ;
+    } else {
+      const attackX = this.isHome ? PITCH.HL : -PITCH.HL;
+      const side = Math.abs(this.pos.z) < 2
+        ? (Math.random() < 0.5 ? -1 : 1)
+        : Math.sign(this.pos.z);
+      this.celebrateX = attackX - Math.sign(attackX) * 3;
+      this.celebrateZ = side * (PITCH.HW - 3);
+    }
+    this.gkReady = false;
+  }
+
+  // Sprint toward the corner for the first part of the celebration.
+  updateCelebration(dt) {
+    const elapsed = this.celebrateTotal - this.celebrateT;
+    this.celebrateElapsed = elapsed;
+    if (this.celebrateFlipStarted) {
+      this.vel.set(0, 0, 0);
+      return;
+    }
+    const dx = this.celebrateX - this.pos.x;
+    const dz = this.celebrateZ - this.pos.z;
+    const d = Math.hypot(dx, dz);
+    if (elapsed < this.celebrateRun && d > 1.0) {
+      // Sprint at a shade above normal top speed.
+      const sp = Math.min(this.maxSpeed * 1.22, d / Math.max(dt, 0.016));
+      this.vel.x = (dx / d) * sp;
+      this.vel.z = (dz / d) * sp;
+      this.pos.x += this.vel.x * dt;
+      this.pos.z += this.vel.z * dt;
+      this.clampToPitch();
+      this.targetFacing = Math.atan2(-this.vel.z, this.vel.x);
+    } else {
+      this.vel.set(0, 0, 0);
+      this.celebrateFlipStarted = true;
+      this.somersault(this.celebrateFlip);
+    }
+  }
+
+  somersault(duration = 0.82) {
+    this.flipT = duration;
+    this.flipDur = duration;
+    this.flipAngle = 0;
+    this.flipLift = 0;
+  }
+
+  // Missed penalty: drop to one knee, head down, hands slumped.
+  dejected(duration = 2.4) {
+    this.celebrateT = 0;
+    this.vel.set(0, 0, 0);
+    if (this.glbReady && this.actions.Dejected) {
+      this.kickAction = null;
+      this.diveAction = null;
+      this.pendingImpact = null;
+      this.dejectedAction = this.playOneShot('Dejected', 0.2);
+      this.dejectedDur = duration;
+    } else {
+      this.stunT = Math.max(this.stunT, 1.2);
+    }
   }
 
   stumble() {
@@ -1149,6 +1592,16 @@ export class Player {
   }
 
   dispose() {
+    this.disposed = true;
+    if (this.mixer) {
+      this.mixer.stopAllAction();
+      if (this.glbRoot) this.mixer.uncacheRoot(this.glbRoot);
+      this.mixer = null;
+    }
+    for (const mat of this.ownedMaterials) {
+      if (mat && mat.dispose) mat.dispose();
+    }
+    this.ownedMaterials.length = 0;
     this.scene.remove(this.root);
     this.scene.remove(this.shadow);
     this.scene.remove(this.indicator);

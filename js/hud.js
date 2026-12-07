@@ -1,4 +1,4 @@
-import { TEAMS, formatTime } from './config.js?v=31';
+import { TEAMS, formatTime } from './config.js?v=40';
 
 const $ = (id) => document.getElementById(id);
 

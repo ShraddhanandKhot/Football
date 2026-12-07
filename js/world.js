@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { PITCH } from './config.js?v=31';
+import { PITCH } from './config.js?v=40';
 
 // ---------------------------------------------------------------------------
 // Procedural stadium: pitch, goals, stands, ads, floodlights, sky.
@@ -418,10 +418,10 @@ function makeSkyTexture(mode) {
   return canvasTex(512, 512, (g, w, h) => {
     if (mode === 'night') {
       const grd = g.createLinearGradient(0, 0, 0, h);
-      grd.addColorStop(0, '#01030a');
-      grd.addColorStop(0.45, '#071226');
-      grd.addColorStop(0.78, '#13263b');
-      grd.addColorStop(1, '#20374c');
+      grd.addColorStop(0, '#0a1424');
+      grd.addColorStop(0.45, '#16263e');
+      grd.addColorStop(0.78, '#223a52');
+      grd.addColorStop(1, '#2c4a63');
       g.fillStyle = grd;
       g.fillRect(0, 0, w, h);
 
@@ -658,7 +658,7 @@ export function buildWorld(scene, renderer) {
       lamp.rotation.y = Math.atan2(-px, -pz);
       root.add(lamp);
 
-      const spot = new THREE.SpotLight(0xfff2d0, 320, 230, 0.7, 0.6, 1.35);
+      const spot = new THREE.SpotLight(0xfff2d0, 480, 240, 0.78, 0.65, 1.3);
       spot.position.set(px, 26.2, pz);
       spot.target.position.set(px * 0.08, 0, pz * 0.08);
       spot.visible = false;
@@ -699,12 +699,12 @@ export function buildWorld(scene, renderer) {
       ambient: 0.35, ambientColor: 0x3a5444, spots: false,
     },
     night: {
-      sky: 'night', bg: 0x050a14, fog: 0x08111e, fogNear: 95, fogFar: 300,
-      pitchColor: 0x6a8270, pitchRough: 0.9, pitchMetal: 0,
-      crowd: 0x8299b4, lamp: 2.6, exposure: 1.0,
-      hemi: 0.55, hemiSky: 0x3a5a86, hemiGround: 0x0a120c,
-      sun: 0.75, sunColor: 0xbcd2ff, fill: 0.15,
-      ambient: 0.55, ambientColor: 0x17263a, spots: true,
+      sky: 'night', bg: 0x0b1626, fog: 0x15243a, fogNear: 130, fogFar: 360,
+      pitchColor: 0x92a99a, pitchRough: 0.9, pitchMetal: 0,
+      crowd: 0xb0c2d6, lamp: 3.4, exposure: 1.12,
+      hemi: 1.0, hemiSky: 0x5a7fb0, hemiGround: 0x1a2a1e,
+      sun: 1.15, sunColor: 0xd8e4ff, fill: 0.35,
+      ambient: 0.85, ambientColor: 0x2a3d55, spots: true,
     },
     rain: {
       sky: 'rain', bg: 0x7c8892, fog: 0x8b979f, fogNear: 70, fogFar: 230,
