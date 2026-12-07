@@ -242,30 +242,6 @@ function crowdGeometry(width) {
 }
 
 // ---------------------------------------------------------------------------
-// Ad board texture
-// ---------------------------------------------------------------------------
-function makeAdTexture(text, bg, fg) {
-  return canvasTex(512, 72, (g, w, h) => {
-    g.fillStyle = bg;
-    g.fillRect(0, 0, w, h);
-    g.fillStyle = 'rgba(255,255,255,.08)';
-    for (let i = -h; i < w; i += 26) {
-      g.beginPath();
-      g.moveTo(i, h);
-      g.lineTo(i + h, 0);
-      g.lineTo(i + h + 8, 0);
-      g.lineTo(i + 8, h);
-      g.fill();
-    }
-    g.fillStyle = fg;
-    g.font = 'italic 900 40px "Segoe UI", Arial, sans-serif';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillText(text, w / 2, h / 2 + 2);
-  });
-}
-
-// ---------------------------------------------------------------------------
 // Sponsor logo boards
 // ---------------------------------------------------------------------------
 // Real brand marks supplied in public/logos. The board is painted with a
@@ -685,29 +661,14 @@ export function buildWorld(scene, renderer) {
   ];
   for (const o of standOpts) addStand(root, o, crowdMats);
 
-  // Advertising boards.
-  const adData = [
-    ['STRIKER ARENA', '#0a4fa8', '#ffffff'],
-    ['PLAY BEAUTIFUL', '#0d5cc0', '#eaf4ff'],
-    ['GOAL!', '#0a4fa8', '#ffd45a'],
-    ['3D FOOTBALL', '#0d5cc0', '#ffffff'],
-    ['KICK OFF', '#0a4fa8', '#c8ff4d'],
-    ['MATCH DAY', '#0d5cc0', '#ffce7a'],
-  ];
-  const adTex = adData.map(([t, bg, fg]) => makeAdTexture(t, bg, fg));
+  // Advertising boards: Adidas and McDonald's on every screen, all four sides.
   const sponsorAdidas = makeSponsorBoardTexture(
     'adidas', new URL('../public/logos/adidas.webp', import.meta.url).href, drawAdidasBoard
   );
   const sponsorMcd = makeSponsorBoardTexture(
     'mcdonalds', new URL('../public/logos/mcdonalds.webp', import.meta.url).href, drawMcdonaldsBoard
   );
-  // Sponsor and house ads alternate around the ground.
-  const adPool = [
-    sponsorAdidas, adTex[0], sponsorMcd, adTex[1],
-    sponsorAdidas, adTex[2], sponsorMcd, adTex[5],
-  ];
-  let adCursor = 0;
-  const nextAd = () => adPool[adCursor++ % adPool.length];
+  const adPool = [sponsorAdidas, sponsorMcd];
   const adGeo = new THREE.PlaneGeometry(7.2, 0.95);
   const boards = [];
   const addBoard = (tex, x, z, rotY) => {
@@ -719,13 +680,13 @@ export function buildWorld(scene, renderer) {
   };
   for (let i = 0; i < 4; i++) {
     const x = -24 + i * 16;
-    addBoard(nextAd(), x, -PITCH.HW - 1.15, 0);
-    addBoard(nextAd(), x, PITCH.HW + 1.15, Math.PI);
+    addBoard(adPool[i % adPool.length], x, -PITCH.HW - 1.15, 0);
+    addBoard(adPool[(i + 1) % adPool.length], x, PITCH.HW + 1.15, Math.PI);
   }
   for (let i = 0; i < 3; i++) {
     const z = -20 + i * 20;
-    addBoard(nextAd(), -PITCH.HL - 2.65, z, Math.PI / 2);
-    addBoard(nextAd(), PITCH.HL + 2.65, z, -Math.PI / 2);
+    addBoard(adPool[(i + 1) % adPool.length], -PITCH.HL - 2.65, z, Math.PI / 2);
+    addBoard(adPool[i % adPool.length], PITCH.HL + 2.65, z, -Math.PI / 2);
   }
 
 
