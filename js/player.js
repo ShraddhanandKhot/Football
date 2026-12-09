@@ -1,6 +1,6 @@
 import * as THREE from '../vendor/three.module.js';
-import { PITCH, MATCH, clamp, angleLerp } from './config.js?v=40';
-import { whenCharacterReady, cloneCharacter } from './characters.js?v=40';
+import { PITCH, MATCH, clamp, angleLerp } from './config.js?v=43';
+import { whenCharacterReady, cloneCharacter } from './characters.js?v=43';
 
 // Foot contact in the authored Kick clip (frame 5 at 24 fps).
 const KICK_IMPACT_SECONDS = 5 / 24;

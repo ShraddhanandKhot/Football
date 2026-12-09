@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#07130d">
 <title>Striker Arena — 3D Football</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="css/style.css?v=40">
+<link rel="stylesheet" href="css/style.css?v=43">
 </head>
 <body>
 <canvas id="c"></canvas>
@@ -42,9 +42,16 @@
 
   <div id="hint">TAP TO MOVE &nbsp;·&nbsp; DRAG TO SHOOT &nbsp;·&nbsp; RIGHT-CLICK PASS</div>
 
+  <div id="moveStick">
+    <div id="stickKnob"></div>
+  </div>
+
   <div id="mobileBtns">
-    <button id="btnPass" class="touch-btn">PASS</button>
-    <button id="btnSwitch" class="touch-btn ghost">SWITCH</button>
+    <button id="btnSwitch" class="touch-btn ghost" type="button">SWITCH</button>
+    <button id="btnAction" class="action-btn" type="button">
+      <span class="act-main">PASS</span>
+      <span class="act-sub">HOLD&nbsp;TO&nbsp;SHOOT</span>
+    </button>
   </div>
 
   <div id="penaltyBtns">
@@ -175,6 +182,6 @@
   })();
 </script>
 
-<script type="module" src="./js/main.js?v=42"></script>
+<script type="module" src="./js/main.js?v=43"></script>
 </body>
 </html>

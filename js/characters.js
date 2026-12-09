@@ -11,8 +11,8 @@ import { clone as cloneSkeleton } from '../vendor/SkeletonUtils.js';
 // ---------------------------------------------------------------------------
 
 const SOURCES = {
-  striker: './public/models/striker.glb?v=40',
-  keeper: './public/models/keeper.glb?v=40',
+  striker: './public/models/striker.glb?v=43',
+  keeper: './public/models/keeper.glb?v=43',
 };
 
 const loader = new GLTFLoader();

@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { PITCH, MATCH } from './config.js?v=40';
+import { PITCH, MATCH } from './config.js?v=43';
 
 // ---------------------------------------------------------------------------
 // Ball: dribble attach, ballistic flight, collisions, goal / out detection.

@@ -1,4 +1,4 @@
-import { PITCH, MATCH, clamp, rand } from './config.js?v=40';
+import { PITCH, MATCH, clamp, rand } from './config.js?v=43';
 
 // ---------------------------------------------------------------------------
 // Team AI: shape, pressing, passing, shooting, keeper.
@@ -52,57 +52,104 @@ export class AI {
         // formation — not parked in a block in front of its goal. It keeps
         // that spread shape and only the nearest player steps to the ball,
         // so passes have to be threaded through the whole team.
-        const outfield = team.players.filter((p) => !p.isGK && p !== active);
-        const sorted = outfield.slice().sort((a, b) =>
-          dist(a.pos.x, a.pos.z, ball.pos.x, ball.pos.z) -
-          dist(b.pos.x, b.pos.z, ball.pos.x, ball.pos.z));
-        const presser = (owner && owner.teamIndex === 0 && sorted[0] &&
-          dist(sorted[0].pos.x, sorted[0].pos.z, ball.pos.x, ball.pos.z) < 9)
-          ? sorted[0] : null;
-        const shiftX = clamp(ball.pos.x * 0.16, -10, 10);
-        const shiftZ = clamp(ball.pos.z * 0.13, -6, 6);
-        for (const p of outfield) {
-          if (p === presser) {
-            const ox = owner ? owner.pos.x : ball.pos.x;
-            const oz = owner ? owner.pos.z : ball.pos.z;
-            const dx = ox - p.pos.x;
-            const dz = oz - p.pos.z;
-            const len = Math.hypot(dx, dz) || 1;
-            p.setTarget(ox - (dx / len) * 0.9, oz - (dz / len) * 0.9);
-          } else {
-            // Hold the spread: every player keeps his slot all over the
-            // pitch, shifting only slightly with the ball.
-            p.setTarget(
-              clamp(p.baseX + shiftX, -PITCH.HL + 2, PITCH.HL - 2),
-              clamp(p.baseZ + shiftZ, -PITCH.HW + 3, PITCH.HW - 3)
-            );
-          }
-        }
+        this.updateAttackOpponent(team, dt, ctx);
         const gk = team.players[0];
         if (gk && gk !== active) this.updateGK(gk, team, opp, dt, ctx);
         continue;
       }
 
-      for (const p of team.players) {
-        if (p === active) continue;
-        if (p.isGK) {
-          this.updateGK(p, team, opp, dt, ctx);
-          continue;
-        }
-        if (hasBall) continue; // the whole attacking unit is shaped below
-        if (oppHasBall) this.updateDefender(p, team, opp, dt, ctx);
-        else this.updateLoose(p, team, opp, dt, ctx);
-      }
-
+      // The whole team is shaped as a unit. Doing this per player (each
+      // one independently chasing the ball) is what made three players
+      // collapse onto the ball at once.
       if (hasBall) {
-        if (owner && owner.teamIndex === team.index && owner !== ctx.active && !owner.isGK) {
+        if (owner && owner !== active && !owner.isGK) {
           this.updateCarrier(owner, team, opp, dt, ctx);
         }
         this.updateAttackingTeam(team, opp, ctx);
+      } else if (oppHasBall) {
+        this.updateDefendingTeam(team, opp, ctx);
+      } else {
+        this.updateLooseTeam(team, ctx);
       }
+
+      const gk = team.players[0];
+      if (gk && gk !== active) this.updateGK(gk, team, opp, dt, ctx);
     }
 
     this.updateTackles(dt, ctx);
+  }
+
+  // ATTACK mode opposition: hold a spread formation, with at most one
+  // player stepping out to the ball.
+  updateAttackOpponent(team, dt, ctx) {
+    const ball = ctx.ball;
+    const owner = ball.owner;
+    const outfield = team.players.filter((p) => !p.isGK && p !== ctx.active);
+    if (!outfield.length) return;
+
+    const sorted = outfield.slice().sort((a, b) =>
+      dist(a.pos.x, a.pos.z, ball.pos.x, ball.pos.z) -
+      dist(b.pos.x, b.pos.z, ball.pos.x, ball.pos.z));
+    const presser = (owner && owner.teamIndex === 0 && sorted[0] &&
+      dist(sorted[0].pos.x, sorted[0].pos.z, ball.pos.x, ball.pos.z) < 9)
+      ? sorted[0] : null;
+
+    const shiftX = clamp(ball.pos.x * 0.16, -10, 10);
+    const shiftZ = clamp(ball.pos.z * 0.13, -6, 6);
+    const list = [];
+    for (const p of outfield) {
+      if (p === presser) {
+        const ox = owner ? owner.pos.x : ball.pos.x;
+        const oz = owner ? owner.pos.z : ball.pos.z;
+        const dx = ox - p.pos.x;
+        const dz = oz - p.pos.z;
+        const len = Math.hypot(dx, dz) || 1;
+        p.setTarget(ox - (dx / len) * 0.9, oz - (dz / len) * 0.9);
+      } else {
+        list.push({
+          p,
+          x: clamp(p.baseX + shiftX, -PITCH.HL + 2, PITCH.HL - 2),
+          z: clamp(p.baseZ + shiftZ, -PITCH.HW + 3, PITCH.HW - 3),
+        });
+      }
+    }
+    this.applySpacing(list, 7.5);
+  }
+
+  // Push targets apart so teammates keep a real distance from each other.
+  applySpacing(list, minDist, iterations = 3) {
+    if (!list || !list.length) return;
+    for (let k = 0; k < iterations; k++) {
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) {
+          const a = list[i];
+          const b = list[j];
+          let dx = b.x - a.x;
+          let dz = b.z - a.z;
+          let d = Math.hypot(dx, dz);
+          if (d < 0.001) {
+            dx = Math.random() - 0.5;
+            dz = Math.random() - 0.5;
+            d = Math.hypot(dx, dz) || 1;
+          }
+          if (d < minDist) {
+            const push = (minDist - d) * 0.5;
+            const nx = dx / d;
+            const nz = dz / d;
+            a.x -= nx * push;
+            a.z -= nz * push;
+            b.x += nx * push;
+            b.z += nz * push;
+          }
+        }
+      }
+    }
+    for (const it of list) {
+      it.p.setTarget(
+        clamp(it.x, -PITCH.HL + 2, PITCH.HL - 2),
+        clamp(it.z, -PITCH.HW + 2, PITCH.HW - 2)
+      );
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -165,55 +212,34 @@ export class AI {
     const outfield = team.players.filter((p) => !p.isGK && p !== ctx.active && p !== carrier);
     if (!outfield.length) return;
 
-    // Support runners at different angles so the carrier always has options.
-    const supportCount = commit > 0.72 ? 3 : commit > 0.38 ? 2 : 1;
-    const slots = [
-      { x: anchorX + team.attackDir * 7, z: anchorZ - 11 },
-      { x: anchorX + team.attackDir * 7, z: anchorZ + 11 },
-      { x: anchorX - team.attackDir * 3, z: anchorZ + 14 },
-      { x: anchorX + team.attackDir * 14, z: anchorZ - 16 },
-    ];
-    const nearest = outfield.slice().sort((a, b) =>
-      dist(a.pos.x, a.pos.z, anchorX, anchorZ) - dist(b.pos.x, b.pos.z, anchorX, anchorZ));
-    const assigned = new Map();
-    for (let i = 0; i < supportCount && i < nearest.length; i++) {
-      assigned.set(nearest[i], slots[i]);
-    }
+    // Everyone keeps his formation lane and makes a role-based forward run.
+    // The old version dragged the two or three nearest players onto fixed
+    // slots around the carrier, which is what made them crowd the ball.
+    const list = outfield.map((p) => {
+      const t = this.attackTarget(p, team, anchorX, anchorZ, commit, ctx);
+      return { p, x: t.x, z: t.z };
+    });
 
-    for (const p of outfield) {
-      const target = assigned.has(p)
-        ? assigned.get(p)
-        : this.attackTarget(p, team, anchorX, anchorZ, commit, ctx);
-      p.setTarget(target.x, target.z);
-    }
-
-    // Keep the attacking shape spread out; no bunching around the ball.
-    const list = outfield.map((p) => ({ p, x: p.target.x, z: p.target.z }));
-    for (let i = 0; i < list.length; i++) {
-      for (let j = i + 1; j < list.length; j++) {
-        const a = list[i];
-        const b = list[j];
-        const dx = b.x - a.x;
-        const dz = b.z - a.z;
-        const d = Math.hypot(dx, dz);
-        const min = 5.4;
-        if (d > 0.001 && d < min) {
-          const push = (min - d) * 0.5;
-          const nx = dx / d;
-          const nz = dz / d;
-          a.x -= nx * push;
-          a.z -= nz * push;
-          b.x += nx * push;
-          b.z += nz * push;
+    // Nobody except the carrier should sit on top of the ball: keep every
+    // supporting player at a genuine passing distance.
+    const minBall = 8;
+    for (const it of list) {
+      const dx = it.x - anchorX;
+      const dz = it.z - anchorZ;
+      const d = Math.hypot(dx, dz);
+      if (d < minBall) {
+        if (d > 0.01) {
+          it.x = anchorX + (dx / d) * minBall;
+          it.z = anchorZ + (dz / d) * minBall;
+        } else {
+          it.x = anchorX + team.attackDir * minBall;
         }
       }
     }
-    for (const item of list) {
-      item.p.setTarget(
-        clamp(item.x, -PITCH.HL + 2, PITCH.HL - 2),
-        clamp(item.z, -PITCH.HW + 2, PITCH.HW - 2)
-      );
-    }
+
+    // A real team spread: wide players stay wide, midfielders stay in their
+    // lanes, and no two players stand within 9 m of each other.
+    this.applySpacing(list, 9);
   }
 
   attackTarget(p, team, anchorX, anchorZ, commit, ctx) {
@@ -242,8 +268,8 @@ export class AI {
       tz += Math.sin(ctx.time * 0.9 + p.index) * 2.2 * commit;
     }
 
-    if (dist(tx, tz, anchorX, anchorZ) < 6.5) {
-      tz += Math.sign(tz - anchorZ || 1) * 8;
+    if (dist(tx, tz, anchorX, anchorZ) < 9) {
+      tz += Math.sign(tz - anchorZ || 1) * 9;
     }
 
     return {
@@ -252,70 +278,111 @@ export class AI {
     };
   }
 
-  updateDefender(p, team, opp, dt, ctx) {
+  // Defending as a unit: one presser, one cover defender, everyone else
+  // holds a spread formation. Nobody doubles up on the ball unless the user
+  // is nowhere near it.
+  updateDefendingTeam(team, opp, ctx) {
     const ball = ctx.ball;
-    const owner = ball.owner;
+    const active = ctx.active;
+    const outfield = team.players.filter((p) => !p.isGK && p !== active);
+    if (!outfield.length) return;
 
-    // Rank defenders by distance to the ball.
-    const defs = team.players
-      .filter((x) => !x.isGK && x !== ctx.active)
-      .sort((a, b) => dist(a.pos.x, a.pos.z, ball.pos.x, ball.pos.z) -
-                      dist(b.pos.x, b.pos.z, ball.pos.x, ball.pos.z));
-    const rank = defs.indexOf(p);
+    const ox = ball.owner ? ball.owner.pos.x : ball.pos.x;
+    const oz = ball.owner ? ball.owner.pos.z : ball.pos.z;
 
-    if (rank === 0) {
-      if (owner && owner.teamIndex !== team.index) {
-        const gx = team.ownGoalX;
-        const dx = gx - owner.pos.x;
-        const dz = 0 - owner.pos.z;
-        const len = Math.hypot(dx, dz) || 1;
-        // Get right in between the carrier and goal so the challenge
-        // actually lands (tackles trigger inside 1.25 m).
-        p.setTarget(owner.pos.x + (dx / len) * 0.85, owner.pos.z + (dz / len) * 0.85);
-      } else {
-        p.setTarget(ball.pos.x, ball.pos.z);
-      }
-      return;
+    const sorted = outfield.slice().sort((a, b) =>
+      dist(a.pos.x, a.pos.z, ox, oz) - dist(b.pos.x, b.pos.z, ox, oz));
+
+    // If the user's active player is already the closest defender, the AI
+    // stays in shape and backs him up instead of sending a second player
+    // into the same challenge.
+    const activeD = active && !active.isGK
+      ? dist(active.pos.x, active.pos.z, ox, oz) : Infinity;
+    const nearestD = dist(sorted[0].pos.x, sorted[0].pos.z, ox, oz);
+    const aiPresses = activeD > nearestD + 0.75 || activeD > 9;
+
+    const gx = team.ownGoalX;
+    const dx = gx - ox;
+    const dz = 0 - oz;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = dx / len;
+    const nz = dz / len;
+
+    let index = 0;
+    if (aiPresses) {
+      const presser = sorted[index++];
+      // Get onto the goal-side shoulder so the challenge actually lands
+      // (tackles trigger inside 1.25 m).
+      presser.setTarget(ox + nx * 0.85, oz + nz * 0.85);
     }
 
-    if (rank === 1) {
-      const gx = team.ownGoalX;
-      const dx = gx - ball.pos.x;
-      const dz = 0 - ball.pos.z;
-      const len = Math.hypot(dx, dz) || 1;
-      p.setTarget(ball.pos.x + (dx / len) * 5, ball.pos.z + (dz / len) * 5);
-      return;
+    if (sorted[index]) {
+      const cover = sorted[index++];
+      // Cover the space behind the presser, offset into his own lane.
+      const side = Math.sign(cover.baseZ - oz) || 1;
+      cover.setTarget(
+        clamp(ox + nx * 10 - nz * side * 5, -PITCH.HL + 2, PITCH.HL - 2),
+        clamp(oz + nz * 10 + nx * side * 5, -PITCH.HW + 2, PITCH.HW - 2)
+      );
     }
 
-    // Hold shape and mark the nearest opponent to the zone.
-    const base = this.formationTarget(p, team, ctx, 0, 4);
-    let mark = null;
-    let md = 13;
-    for (const o of opp.players) {
-      if (o.isGK) continue;
-      const d = dist(o.pos.x, o.pos.z, base.x, base.z);
-      if (d < md) { md = d; mark = o; }
-    }
-    if (mark && rank < 6) {
-      p.setTarget(mark.pos.x - team.attackDir * 1.1, mark.pos.z);
-    } else {
-      p.setTarget(base.x, base.z);
-    }
+    const list = sorted.slice(index).map((p) => {
+      const back = p.group === 'DEF' ? 5 : p.group === 'MID' ? 3 : 1;
+      const t = this.formationTarget(p, team, ctx, 0, back);
+      return { p, x: t.x, z: t.z };
+    });
+    this.applySpacing(list, 8.5);
   }
 
-  updateLoose(p, team, opp, dt, ctx) {
+  // Loose ball: the user chases with the active player by default. Only one
+  // AI teammate joins in, and only when he is genuinely the closest to the
+  // ball. The rest keep their lanes and spacing.
+  updateLooseTeam(team, ctx) {
     const ball = ctx.ball;
-    const mates = team.players
-      .filter((x) => !x.isGK && x !== ctx.active)
-      .sort((a, b) => dist(a.pos.x, a.pos.z, ball.pos.x, ball.pos.z) -
-                      dist(b.pos.x, b.pos.z, ball.pos.x, ball.pos.z));
-    const rank = mates.indexOf(p);
-    if (rank < 2) {
-      p.setTarget(ball.pos.x, ball.pos.z);
-    } else {
-      const base = this.formationTarget(p, team, ctx, 0, 2);
-      p.setTarget(base.x, base.z);
+    const active = ctx.active;
+    const outfield = team.players.filter((p) => !p.isGK && p !== active);
+    if (!outfield.length) return;
+
+    const sorted = outfield.slice().sort((a, b) =>
+      dist(a.pos.x, a.pos.z, ball.pos.x, ball.pos.z) -
+      dist(b.pos.x, b.pos.z, ball.pos.x, ball.pos.z));
+
+    const activeD = active && !active.isGK
+      ? dist(active.pos.x, active.pos.z, ball.pos.x, ball.pos.z) : Infinity;
+    const chaserD = dist(sorted[0].pos.x, sorted[0].pos.z, ball.pos.x, ball.pos.z);
+    const chases = activeD > chaserD + 0.75 || activeD > 9;
+
+    if (chases) {
+      const c = sorted[0];
+      const sx = ball.pos.x - c.pos.x;
+      const sz = ball.pos.z - c.pos.z;
+      const sl = Math.hypot(sx, sz) || 1;
+      // Approach from the side rather than charging straight through the
+      // ball so the first touch stays clean.
+      c.setTarget(ball.pos.x + (sx / sl) * 0.4, ball.pos.z + (sz / sl) * 0.4);
     }
+
+    const rest = chases ? sorted.slice(1) : sorted;
+    const list = rest.map((p) => {
+      const base = this.formationTarget(p, team, ctx, p.group === 'ATT' ? 2 : 0, 0);
+      return { p, x: base.x, z: base.z };
+    });
+
+    // Keep shape players off the ball as well.
+    for (const it of list) {
+      const dx = it.x - ball.pos.x;
+      const dz = it.z - ball.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d < 5.5) {
+        if (d > 0.01) {
+          it.x = ball.pos.x + (dx / d) * 5.5;
+          it.z = ball.pos.z + (dz / d) * 5.5;
+        } else {
+          it.x = ball.pos.x + (team.attackDir > 0 ? -5.5 : 5.5);
+        }
+      }
+    }
+    this.applySpacing(list, 8.5);
   }
 
   updateGK(p, team, opp, dt, ctx) {

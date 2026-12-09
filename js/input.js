@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { clamp } from './config.js?v=40';
+import { clamp } from './config.js?v=43';
 
 // ---------------------------------------------------------------------------
 // Pointer / touch / keyboard input. Drag = shoot, tap = move, RMB = pass.
@@ -35,7 +35,101 @@ export class Input {
     this.hoverValid = false;
     this.lastRight = 0;
 
+    // Virtual joystick (touch): x = right, y = forward, both in [-1, 1].
+    this.stick = { x: 0, y: 0, active: false };
+    this.stickEl = null;
+    this.stickKnob = null;
+
     this.bind();
+    this.bindStick();
+  }
+
+  // -------------------------------------------------------------------------
+  // Round touch joystick on the left. Drag the knob to steer the active
+  // player; releasing it hands control back to the automatic movement.
+  // -------------------------------------------------------------------------
+  bindStick() {
+    const el = document.getElementById('moveStick');
+    if (!el) return;
+    this.stickEl = el;
+    this.stickKnob = document.getElementById('stickKnob');
+    let pointerId = null;
+
+    const update = (e) => {
+      const rect = el.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const max = rect.width * 0.32;
+      let dx = e.clientX - cx;
+      let dy = e.clientY - cy;
+      const len = Math.hypot(dx, dy);
+      if (len > max) {
+        dx = (dx / len) * max;
+        dy = (dy / len) * max;
+      }
+      this.stick.x = clamp(dx / max, -1, 1);
+      this.stick.y = clamp(-dy / max, -1, 1);
+      const mag = Math.hypot(this.stick.x, this.stick.y);
+      if (mag < 0.2) {
+        this.stick.x = 0;
+        this.stick.y = 0;
+        this.stick.active = false;
+      } else {
+        this.stick.active = true;
+      }
+      if (this.stickKnob) {
+        this.stickKnob.style.transform =
+          `translate(-50%,-50%) translate(${dx}px,${dy}px)`;
+      }
+    };
+
+    el.addEventListener('pointerdown', (e) => {
+      if (!this.enabled) return;
+      e.preventDefault();
+      pointerId = e.pointerId;
+      if (el.setPointerCapture) el.setPointerCapture(pointerId);
+      this.cb.onAnyInput && this.cb.onAnyInput();
+      update(e);
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== pointerId) return;
+      e.preventDefault();
+      update(e);
+    });
+
+    const end = (e) => {
+      if (pointerId !== null && e.pointerId !== pointerId) return;
+      pointerId = null;
+      this.resetStick();
+    };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+    el.addEventListener('lostpointercapture', end);
+  }
+
+  resetStick() {
+    this.stick.x = 0;
+    this.stick.y = 0;
+    this.stick.active = false;
+    if (this.stickKnob) this.stickKnob.style.transform = 'translate(-50%,-50%)';
+  }
+
+  // Camera-relative world direction for the joystick, or null when idle.
+  stickVector() {
+    if (!this.stick.active) return null;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    fwd.y = 0;
+    if (fwd.lengthSq() < 0.0001) return null;
+    fwd.normalize();
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    right.y = 0;
+    right.normalize();
+    const v = new THREE.Vector3()
+      .addScaledVector(fwd, this.stick.y)
+      .addScaledVector(right, this.stick.x);
+    if (v.lengthSq() < 0.0001) return null;
+    return v.normalize();
   }
 
   bind() {
@@ -197,6 +291,7 @@ export class Input {
       this.aim.active = false;
       this.keys.clear();
       this.sprint = false;
+      this.resetStick();
     }
   }
 
