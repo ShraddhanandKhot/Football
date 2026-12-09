@@ -89,7 +89,30 @@ html,body{height:100%;overflow:hidden;background:var(--ink);color:var(--txt);
   opacity:0;transition:opacity .12s;text-transform:uppercase;text-shadow:0 2px 6px #000}
 #aimHint.show{opacity:1}
 
-#mobileBtns{position:absolute;right:14px;bottom:16px;display:none;gap:10px;pointer-events:auto}
+/* Round touch joystick, bottom-left. */
+#moveStick{position:absolute;left:16px;bottom:16px;width:132px;height:132px;display:none;
+  align-items:center;justify-content:center;pointer-events:auto;z-index:7;touch-action:none;
+  border-radius:50%;border:2px solid rgba(255,255,255,.22);
+  background:radial-gradient(circle at 50% 45%,rgba(255,255,255,.10),rgba(5,16,11,.55) 72%);
+  box-shadow:0 8px 26px rgba(0,0,0,.45),inset 0 0 30px rgba(56,240,138,.10)}
+body.touch #moveStick{display:flex}
+#stickKnob{position:absolute;left:50%;top:50%;width:56px;height:56px;border-radius:50%;
+  transform:translate(-50%,-50%);pointer-events:none;will-change:transform;
+  background:radial-gradient(circle at 35% 28%,#8dffc0,#19c96a 65%,#0b8c46);
+  box-shadow:0 5px 14px rgba(0,0,0,.5),inset 0 2px 0 rgba(255,255,255,.55)}
+
+#mobileBtns{position:absolute;right:16px;bottom:16px;display:none;flex-direction:column;
+  align-items:flex-end;gap:10px;pointer-events:auto;z-index:7}
+/* One round button for both actions: tap = pass, hold & release = shoot. */
+.action-btn{width:96px;height:96px;border-radius:50%;border:2px solid rgba(255,255,255,.28);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;
+  background:radial-gradient(circle at 35% 28%,#66ffab,#12c368 62%,#0a8d4a);
+  color:#04140a;font-weight:900;font-size:15px;letter-spacing:1px;text-transform:uppercase;
+  box-shadow:0 9px 24px rgba(23,201,106,.4),inset 0 2px 0 rgba(255,255,255,.5);
+  cursor:pointer;touch-action:none;user-select:none;transition:transform .08s,filter .08s}
+.action-btn .act-sub{font-size:7.5px;letter-spacing:.4px;opacity:.72;font-weight:900}
+.action-btn:active,.action-btn.charging{transform:scale(.94);filter:brightness(1.1)}
+#btnSwitch{width:58px;height:58px;min-width:0;border-radius:50%;font-size:9px;letter-spacing:.5px}
 #penaltyBtns{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:none;gap:10px;pointer-events:auto;z-index:7}
 #penaltyBtns .touch-btn{min-width:62px}
 .touch-btn{

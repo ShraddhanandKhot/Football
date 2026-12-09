@@ -1,5 +1,5 @@
 import * as THREE from '../vendor/three.module.js';
-import { PITCH } from './config.js?v=40';
+import { PITCH } from './config.js?v=43';
 
 // ---------------------------------------------------------------------------
 // Procedural stadium: pitch, goals, stands, ads, floodlights, sky.

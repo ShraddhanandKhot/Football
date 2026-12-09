@@ -1,4 +1,4 @@
-import { TEAMS, formatTime } from './config.js?v=40';
+import { TEAMS, formatTime } from './config.js?v=43';
 
 const $ = (id) => document.getElementById(id);
 
@@ -134,10 +134,34 @@ export class HUD {
     $('btnQuit').addEventListener('click', () => this.cb.onMenu && this.cb.onMenu());
     $('btnAgain').addEventListener('click', () => this.cb.onAgain && this.cb.onAgain());
     $('btnResultMenu').addEventListener('click', () => this.cb.onMenu && this.cb.onMenu());
-    $('btnPass').addEventListener('click', (e) => {
-      e.preventDefault();
-      this.cb.onPass && this.cb.onPass();
-    });
+    // One round action button on the right: a quick tap is a pass, holding
+    // it and releasing fires a shot at goal.
+    const action = $('btnAction');
+    if (action) {
+      let downAt = 0;
+      let holding = false;
+      const release = (e) => {
+        if (!holding) return;
+        holding = false;
+        action.classList.remove('charging');
+        if (e && e.preventDefault) e.preventDefault();
+        const held = performance.now() - downAt;
+        this.cb.onAction && this.cb.onAction(held < 260 ? 'pass' : 'shoot');
+      };
+      action.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        if (action.setPointerCapture) action.setPointerCapture(e.pointerId);
+        downAt = performance.now();
+        holding = true;
+        action.classList.add('charging');
+        this.cb.onUi && this.cb.onUi();
+      });
+      action.addEventListener('pointerup', release);
+      action.addEventListener('pointercancel', () => {
+        holding = false;
+        action.classList.remove('charging');
+      });
+    }
     $('btnSwitch').addEventListener('click', (e) => {
       e.preventDefault();
       this.cb.onSwitch && this.cb.onSwitch();
@@ -168,7 +192,7 @@ export class HUD {
     const hint = document.getElementById('menuHint');
     if (hint) {
       hint.innerHTML = touch
-        ? 'Tap the pitch to run. Drag and release to shoot.<br>Tap a teammate or use PASS to pass.<br><b>3-minute match · 11 v 11 · original clubs</b>'
+        ? 'Left stick to run. Tap PASS to pass, hold it to shoot.<br>Drag on the pitch to aim a shot.<br><b>3-minute match · 11 v 11 · original clubs</b>'
         : 'Tap the pitch to run. Drag and release to shoot.<br>Right-click to pass · Right double-click to lob.<br><b>3-minute match · 11 v 11 · original clubs</b>';
     }
   }
@@ -193,6 +217,8 @@ export class HUD {
   setButtonsVisible(on) {
     const b = document.getElementById('mobileBtns');
     if (b) b.style.display = on ? '' : 'none';
+    const s = document.getElementById('moveStick');
+    if (s) s.style.display = on ? '' : 'none';
   }
 
   setPenaltyMode(on) {

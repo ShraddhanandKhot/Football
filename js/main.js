@@ -2,15 +2,15 @@ import * as THREE from '../vendor/three.module.js';
 import {
   PITCH, MATCH, DIFF, TEAMS, getFormation, mirrorFormation,
   clamp, lerp, rand, dist2D, smoothstep,
-} from './config.js?v=40';
-import { buildWorld } from './world.js?v=42';
-import { createTeam } from './player.js?v=40';
-import { Ball } from './ball.js?v=40';
-import { AI } from './ai.js?v=40';
-import { Input } from './input.js?v=40';
-import { HUD } from './hud.js?v=40';
-import { GameAudio } from './audio.js?v=40';
-import { preloadCharacters } from './characters.js?v=40';
+} from './config.js?v=43';
+import { buildWorld } from './world.js?v=43';
+import { createTeam } from './player.js?v=43';
+import { Ball } from './ball.js?v=43';
+import { AI } from './ai.js?v=43';
+import { Input } from './input.js?v=43';
+import { HUD } from './hud.js?v=43';
+import { GameAudio } from './audio.js?v=43';
+import { preloadCharacters } from './characters.js?v=43';
 
 // Start fetching the rigged striker/keeper while the menu is up.
 preloadCharacters();
@@ -161,6 +161,7 @@ const hud = new HUD({
   onMenu: () => returnToMenu(),
   onAgain: () => startMatch(S.homeTeam.id, S.diffKey, S.condition, S.gameMode),
   onPass: () => userPass(false),
+  onAction: (kind) => { if (kind === 'shoot') mobileShoot(); else userPass(false); },
   onSwitch: () => switchActive(),
   onGkLeft: () => penaltyGkMove(-1),
   onGkDive: () => penaltyDive(null),
@@ -484,8 +485,14 @@ function switchActive() {
 function updateAutoActive(p, dt) {
   if (!p) return;
 
-  // Manual over-ride: arrow keys / WASD run the active player directly.
-  // When no key is held, the automatic movement below takes over again.
+  // Manual over-ride: the touch joystick, or arrow keys / WASD, run the
+  // active player directly. When neither is used, automatic movement
+  // below takes over again.
+  const stickDir = input.stickVector();
+  if (stickDir) {
+    p.setTarget(p.pos.x + stickDir.x * 10, p.pos.z + stickDir.z * 10);
+    return;
+  }
   if (input.hasKeys()) {
     const dir = input.keyVector();
     if (dir.lengthSq() > 0.001) {
@@ -517,23 +524,59 @@ function updateAutoActive(p, dt) {
       }
       p.setTarget(tx, tz);
     } else {
-      // Support a teammate (usually the goalkeeper) who has the ball.
-      p.setTarget(ball.pos.x + team.attackDir * 12, clamp(p.pos.z, -18, 18));
+      // Off the ball: keep our lane and make a supporting run, well away
+      // from the carrier instead of drifting onto the ball.
+      const dir = team.attackDir;
+      const progress = clamp((ball.pos.x * dir + PITCH.HL) / PITCH.L, 0, 1);
+      const laneZ = clamp(
+        p.baseZ * 0.75 + clamp(ball.pos.z * 0.25, -12, 12),
+        -PITCH.HW + 4, PITCH.HW - 4
+      );
+      const ahead = 5 + 13 * progress;
+      p.setTarget(
+        clamp(ball.pos.x + dir * ahead, -PITCH.HL + 4, PITCH.HL - 4),
+        laneZ
+      );
     }
     return;
   }
 
   if (!owner) {
+    // Loose ball: the user's player goes for it. AI teammates only join if
+    // one of them is actually closer (see AI.updateLooseTeam).
     p.setTarget(ball.pos.x, ball.pos.z);
     return;
   }
 
-  // Opponent has the ball: auto-defend, get between the carrier and goal.
+  // Opponent has the ball. Press only when we are the closest home player;
+  // otherwise hold a containing position so three players do not all chase
+  // the same carrier.
   const gx = team.ownGoalX;
   const dx = gx - owner.pos.x;
   const dz = 0 - owner.pos.z;
   const len = Math.hypot(dx, dz) || 1;
-  p.setTarget(owner.pos.x + (dx / len) * 0.95, owner.pos.z + (dz / len) * 0.95);
+  const nx = dx / len;
+  const nz = dz / len;
+
+  let mateD = Infinity;
+  for (const m of team.players) {
+    if (m === p || m.isGK) continue;
+    mateD = Math.min(mateD, dist2D(m.pos.x, m.pos.z, owner.pos.x, owner.pos.z));
+  }
+  const activeD = dist2D(p.pos.x, p.pos.z, owner.pos.x, owner.pos.z);
+
+  if (activeD <= mateD + 1.0) {
+    p.setTarget(owner.pos.x + nx * 0.95, owner.pos.z + nz * 0.95);
+  } else {
+    const laneZ = clamp(
+      p.baseZ * 0.7 + clamp(ball.pos.z * 0.3, -14, 14),
+      -PITCH.HW + 3, PITCH.HW - 3
+    );
+    p.setTarget(
+      clamp(owner.pos.x + nx * 9, -PITCH.HL + 3, PITCH.HL - 3),
+      laneZ
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -838,6 +881,22 @@ function userShoot(a) {
     S.shake = 0.22;
     audio.kick(a.power);
   });
+}
+
+// Mobile PASS/SHOOT button: hold and release fires at the goal, aimed away
+// from the keeper. With no ball it becomes a slide tackle, because
+// userShoot() already handles the defending case.
+function mobileShoot() {
+  if (S.mode !== 'play' || !S.active) return;
+  const goalX = S.teams[0].goalX;
+  const gk = S.teams[1].players[0];
+  const keeperZ = gk ? gk.pos.z : 0;
+  let aimZ = keeperZ >= 0 ? -PITCH.goalW * 0.32 : PITCH.goalW * 0.32;
+  if (Math.abs(S.active.pos.z - aimZ) > 16) {
+    aimZ = (Math.sign(-S.active.pos.z) || 1) * PITCH.goalW * 0.32;
+  }
+  aimZ = clamp(aimZ, -PITCH.goalW * 0.36, PITCH.goalW * 0.36);
+  userShoot({ x: goalX, z: aimZ, power: 0.72 });
 }
 
 // Pointing the cursor at a teammate passes to them — nothing passes on its own.
